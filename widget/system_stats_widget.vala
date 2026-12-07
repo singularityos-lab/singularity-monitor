@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Cairo;
 using Singularity;
@@ -23,7 +23,7 @@ namespace SingularityMonitorWidget {
             }
         }
         private WidgetSize[] _sizes;
-        public Gtk.Widget create_instance(string instance_id, WidgetSize size, Variant? config) {
+        public Sit.Widget create_instance(string instance_id, WidgetSize size, Variant? config) {
             return new SystemStatsInstance(size);
         }
     }
@@ -33,7 +33,7 @@ namespace SingularityMonitorWidget {
      * Mirrors the look of the sidebar status-monitor plugin without requiring
      * the Monitor app process.
      */
-    public class SystemStatsInstance : Gtk.Box {
+    public class SystemStatsInstance : Sit.Box {
         private const int HISTORY = 60;
         private double[] cpu_history;
         private double[] ram_history;
@@ -165,11 +165,11 @@ namespace SingularityMonitorWidget {
         }
 
         private Widget make_row(string title, Label value, DrawingArea chart) {
-            var card = new Gtk.Box(Orientation.VERTICAL, 4);
+            var card = new Sit.Box(Orientation.VERTICAL, 4);
             card.add_css_class("overview-widget-tile");
             card.hexpand = true; card.vexpand = true;
 
-            var header = new Gtk.Box(Orientation.HORIZONTAL, 6);
+            var header = new Sit.Box(Orientation.HORIZONTAL, 6);
             header.margin_start = 12; header.margin_end = 12;
             header.margin_top = 6;
             var t = new Label(title);

@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Cairo;
 using Singularity;
@@ -15,7 +15,7 @@ namespace Singularity.Apps {
         [GtkChild] public unowned Separator      main_sep;
         [GtkChild] public unowned Box            right_host;
 
-        public MonitorWindow(Gtk.Application app) {
+        public MonitorWindow(Sit.Application app) {
             Object(application: app);
             set_title(_("System Monitor"));
             set_default_size(1100, 640);

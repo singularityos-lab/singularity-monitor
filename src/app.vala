@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using GLib;
 using Cairo;
 using Singularity;
@@ -178,7 +178,7 @@ namespace Singularity.Apps {
         // ── Search (toolbar stack, same pattern as Files) ────────────────────
         private Stack  toolbar_stack;
         private Singularity.Widgets.SearchBubble _search_bubble;
-        private Gtk.SearchEntry  search_entry_widget;
+        private Sit.SearchEntry  search_entry_widget;
 
         // ── Processes state ──────────────────────────────────────────────────
         private HashTable<int, ProcessInfo> prev_procs;
@@ -380,7 +380,7 @@ namespace Singularity.Apps {
                 }
                 return false;
             });
-            ((Gtk.Widget)main_window).add_controller(win_key);
+            ((Sit.Widget)main_window).add_controller(win_key);
             install_window_actions();
 
             // Start timers
@@ -410,11 +410,11 @@ namespace Singularity.Apps {
         public async void restore_model(Variant model) throws Error {
         }
 
-        public string window_kind(Gtk.Window w) {
+        public string window_kind(Sit.Window w) {
             return (w is MonitorWindow) ? "monitor" : "";
         }
 
-        public Variant save_window(Gtk.Window w) {
+        public Variant save_window(Sit.Window w) {
             var d = new VariantDict();
             var selected = get_selected_procs();
             d.insert_value("query", new Variant.string(search_entry_widget.text));
@@ -423,7 +423,7 @@ namespace Singularity.Apps {
             return d.end();
         }
 
-        public async Gtk.Window? rebuild_window(string kind, Variant data) throws Error {
+        public async Sit.Window? rebuild_window(string kind, Variant data) throws Error {
             if (kind != "monitor") return null;
             if (main_window != null) main_window.destroy();
             var w = new MonitorWindow(this);
@@ -1064,7 +1064,7 @@ namespace Singularity.Apps {
         private ProcessInfo[] get_selected_procs() {
             ProcessInfo[] result = {};
             var bitset = _proc_sel.get_selection();
-            Gtk.BitsetIter iter = Gtk.BitsetIter();
+            Sit.BitsetIter iter = Sit.BitsetIter();
             uint pos;
             bool valid = iter.init_first(bitset, out pos);
             while (valid) {
@@ -1200,7 +1200,7 @@ namespace Singularity.Apps {
         }
 
         private void confirm_signal_multi(owned ProcessInfo[] procs, int sig, string action, string detail) {
-            var dialog = new Singularity.Widgets.AppDialog((Gtk.Application)this, true);
+            var dialog = new Singularity.Widgets.AppDialog((Sit.Application)this, true);
             dialog.set_title(_("%s %d processes?").printf(action, procs.length));
             dialog.transient_for = main_window;
             dialog.set_default_size(360, 220);
@@ -1239,7 +1239,7 @@ namespace Singularity.Apps {
         }
 
         private void confirm_signal(ProcessInfo p, int sig, string action, string detail) {
-            var dialog = new Singularity.Widgets.AppDialog((Gtk.Application)this, true);
+            var dialog = new Singularity.Widgets.AppDialog((Sit.Application)this, true);
             dialog.set_title(_("%s \"%s\"?").printf(action, p.name));
             dialog.transient_for = main_window;
             dialog.set_default_size(360, 220);
@@ -1277,7 +1277,7 @@ namespace Singularity.Apps {
         }
 
         private void show_proc_properties(ProcessInfo p) {
-            var dialog = new Singularity.Widgets.AppDialog((Gtk.Application)this, false);
+            var dialog = new Singularity.Widgets.AppDialog((Sit.Application)this, false);
             dialog.set_title(_("Properties"));
             dialog.transient_for = main_window;
             dialog.set_default_size(400, 460);
@@ -1356,7 +1356,7 @@ namespace Singularity.Apps {
         }
 
         private void show_proc_maps(ProcessInfo p) {
-            var dialog = new Singularity.Widgets.AppDialog((Gtk.Application)this, false);
+            var dialog = new Singularity.Widgets.AppDialog((Sit.Application)this, false);
             dialog.set_title(_("Memory Maps - %s").printf(p.name));
             dialog.transient_for = main_window;
             dialog.set_default_size(860, 520);
@@ -1439,7 +1439,7 @@ namespace Singularity.Apps {
         }
 
         private void show_proc_open_files(ProcessInfo p) {
-            var dialog = new Singularity.Widgets.AppDialog((Gtk.Application)this, false);
+            var dialog = new Singularity.Widgets.AppDialog((Sit.Application)this, false);
             dialog.set_title(_("Open Files - %s").printf(p.name));
             dialog.transient_for = main_window;
             dialog.set_default_size(640, 460);
@@ -2018,11 +2018,11 @@ namespace Singularity.Apps {
         }
 
         private void setup_styles() {
-            var provider = new Gtk.CssProvider();
+            var provider = new Sit.CssProvider();
             provider.load_from_data(MONITOR_CSS.data);
-            Gtk.StyleContext.add_provider_for_display(
+            Sit.StyleContext.add_provider_for_display(
                 Gdk.Display.get_default(), provider,
-                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
+                Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
 
         private const string MONITOR_CSS = """
