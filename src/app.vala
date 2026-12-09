@@ -329,7 +329,7 @@ namespace Singularity.Apps {
 
             var key_ctrl = new EventControllerKey ();
             key_ctrl.key_pressed.connect ((kv, kc, mstate) => {
-                if (kv == Gdk.Key.Escape) {
+                if (kv == Sit.Key.Escape) {
                     close_search ();
                     return true;
                 }
@@ -366,13 +366,13 @@ namespace Singularity.Apps {
             // Window-level key handler: printable char, open search
             var win_key = new EventControllerKey();
             win_key.key_pressed.connect((kv, kc, mstate) => {
-                bool ctrl = (mstate & Gdk.ModifierType.CONTROL_MASK) != 0;
-                if (ctrl && kv == Gdk.Key.a) {
+                bool ctrl = (mstate & Sit.ModifierType.CONTROL_MASK) != 0;
+                if (ctrl && kv == Sit.Key.a) {
                     _proc_sel.select_all();
                     return true;
                 }
                 if (_search_bubble != null && !_search_bubble.visible) {
-                    unichar uc = Gdk.keyval_to_unicode(kv);
+                    unichar uc = Sit.keyval_to_unicode(kv);
                     if (uc >= 0x20 && uc != 0x7F) {
                         open_search(uc.to_string());
                         return true;
@@ -935,7 +935,7 @@ namespace Singularity.Apps {
                 var gesture = new GestureClick();
                 gesture.button = 3;
                 gesture.pressed.connect((n, x, y) => {
-                    Gdk.Rectangle rect = { (int)x, (int)y, 1, 1 };
+                    Sit.Rectangle rect = { (int)x, (int)y, 1, 1 };
                     var p = row.get_data<ProcessInfo>("proc-info");
                     var g = row.get_data<ProcessGroup>("proc-group");
                     if (p != null) {
@@ -1082,7 +1082,7 @@ namespace Singularity.Apps {
             return result;
         }
 
-        private void show_proc_context_menu(Widget widget, owned ProcessInfo[] procs, Gdk.Rectangle rect) {
+        private void show_proc_context_menu(Widget widget, owned ProcessInfo[] procs, Sit.Rectangle rect) {
             if (procs.length == 0) return;
             bool multi = procs.length > 1;
             ProcessInfo p = procs[0];
@@ -1160,7 +1160,7 @@ namespace Singularity.Apps {
             menu.popup();
         }
 
-        private void show_group_context_menu(Widget widget, ProcessGroup g, Gdk.Rectangle rect) {
+        private void show_group_context_menu(Widget widget, ProcessGroup g, Sit.Rectangle rect) {
             var procs = g.processes.to_array();
             if (procs.length == 0) return;
 
@@ -2021,7 +2021,7 @@ namespace Singularity.Apps {
             var provider = new Sit.CssProvider();
             provider.load_from_data(MONITOR_CSS.data);
             Sit.StyleContext.add_provider_for_display(
-                Gdk.Display.get_default(), provider,
+                Sit.Display.get_default(), provider,
                 Sit.STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
 

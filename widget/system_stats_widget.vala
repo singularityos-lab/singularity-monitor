@@ -277,7 +277,7 @@ namespace SingularityMonitorWidget {
         }
 
         private void draw_chart(Context cr, int w, int h, double[] data, string hex) {
-            Gdk.RGBA color = {};
+            Sit.RGBA color = {};
             color.parse(hex);
 
             double step = (double) w / (double) (HISTORY - 1);
@@ -289,7 +289,7 @@ namespace SingularityMonitorWidget {
             cr.line_to(w, h);
             cr.close_path();
             color.alpha = 0.18f;
-            Gdk.cairo_set_source_rgba(cr, color);
+            Sit.cairo_set_source_rgba(cr, color);
             cr.fill();
 
             // Curve.
@@ -300,7 +300,7 @@ namespace SingularityMonitorWidget {
                 else cr.line_to(i * step, y);
             }
             color.alpha = 1.0f;
-            Gdk.cairo_set_source_rgba(cr, color);
+            Sit.cairo_set_source_rgba(cr, color);
             cr.set_line_width(2);
             cr.stroke();
         }
