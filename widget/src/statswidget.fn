@@ -1,0 +1,377 @@
+package monitorwidget
+
+import reals
+import sinty
+import sinty.collections as col
+import sinty.system as system
+import sit
+import sit.gio as gio
+import std.fs
+import std.format
+import std.parse
+import std.text
+import texts
+
+fn historyLength() i32 { 60 }
+
+/// Creates the provider of the system statistics widget.
+fn NewStatsProvider() sinty.OverviewWidgetProvider {
+    var sizes = col.NewVec<sinty.WidgetSize>()
+    sizes.Push(sinty.NewWidgetSize(1, 1))
+    sizes.Push(sinty.NewWidgetSize(1, 2))
+    sizes.Push(sinty.NewWidgetSize(2, 2))
+    sizes.Push(sinty.NewWidgetSize(4, 2))
+    sinty.NewOverviewWidgetProvider("monitor.system-stats", "dev.sinty.monitor", "System Stats", "utilities-system-monitor-symbolic", sizes,
+        fn(instance String, size sinty.WidgetSize, $config Option<sinty.Variant>) sit.WidgetRef {
+            discard instance
+            discard size
+            discard config
+            newStatsInstance()
+        },
+        fn(instance String) void { discard instance },
+        fn(instance String) bool {
+            discard instance
+            false
+        })
+}
+
+/// A measure of the card: its row, its value and its chart.
+struct meter {
+    name String
+    row sit.Box
+    value sit.Label
+    chart sit.DrawingArea
+}
+
+/// The widgets of one card.
+struct statsCard {
+    box sit.Box
+    cpu meter
+    gpu meter
+    memory meter
+    battery meter
+    folder String
+}
+
+struct cardState {
+    histories col.Map<col.Vec<f64>>
+    timer u32
+    total i64
+    idle i64
+    turn sinty.SharedCounter
+    sampling bool
+}
+
+@threadlocal
+var cards col.Map<cardState> = col.NewMap<cardState>()
+
+fn newMeter(key String, name String, title String, color sit.Rgba) meter {
+    const value = sit.NewLabel("0%")
+    value.AddCssClass("title-3")
+    value.SetHalign(.End)
+    const chart = sit.NewDrawingArea()
+    const shown = text.Copy(key)
+    const drawn = text.Copy(name)
+    chart.SetDrawFunc(fn(area sit.DrawingArea, canvas sit.Canvas, width i32, height i32) void capture($shown, $drawn, color) {
+        discard area
+        drawChart(canvas, f64.From(width), f64.From(height), historyOf(shown, drawn), color)
+    })
+
+    const row = sit.NewBox(.Vertical, 4)
+    row.AddCssClass("overview-widget-tile")
+    row.SetHexpand(true)
+    row.SetVexpand(true)
+    const header = sit.NewBox(.Horizontal, 6)
+    header.SetMarginStart(12)
+    header.SetMarginEnd(12)
+    header.SetMarginTop(6)
+    const label = sit.NewLabel(title)
+    label.AddCssClass("caption-heading")
+    label.SetOpacity(0.7)
+    label.SetHalign(.Start)
+    label.SetHexpand(true)
+    header.Append(label)
+    header.Append(value)
+    row.Append(header)
+    chart.SetHexpand(true)
+    chart.SetVexpand(true)
+    chart.SetSizeRequest(-1, 36)
+    chart.SetMarginBottom(6)
+    row.Append(chart)
+    meter { name = text.Copy(name) row = row value = value chart = chart }
+}
+
+fn emptyHistory() col.Vec<f64> {
+    var values = col.NewVec<f64>()
+    while values.Len() < historyLength() { values.Push(0.0) }
+    values
+}
+
+fn historyOf(key String, name String) col.Vec<f64> {
+    var found = emptyHistory()
+    cards.With(fn(all col.Map<cardState>) void capture(key, name, &found) {
+        discard all.Visit(key, fn(state cardState) void capture(name, &found) {
+            discard state.histories.Visit(name, fn(values col.Vec<f64>) void capture(&found) {
+                values.Each(fn(index i32, value f64) void capture(&found) { discard found.Put(index, value) })
+            })
+        })
+    })
+    found
+}
+
+fn changeCard(key String, $act fn(&cardState) void) void {
+    cards.Edit(fn(&all col.Map<cardState>) void capture(key, $act) { discard all.Edit(key, $act) })
+}
+
+fn pushValue(key String, name String, value f64) void {
+    const low = if value < 0.0 { 0.0 } else { value }
+    const kept = if low > 1.0 { 1.0 } else { low }
+    changeCard(key, fn(&state cardState) void capture(name, kept) {
+        discard state.histories.Edit(name, fn(&values col.Vec<f64>) void capture(kept) {
+            discard values.RemoveAt(0)
+            values.Push(kept)
+        })
+    })
+}
+
+fn percent(value f64) String { format.I64(reals.Whole(value * 100.0)) + "%" }
+
+methods meter {
+    fn show(self, key String, value f64, detail String) void {
+        pushValue(key, self.name, value)
+        self.value.SetLabel(percent(value) + detail)
+        self.chart.QueueDraw()
+    }
+}
+
+/// Draws the filled curve of a history.
+fn drawChart(canvas sit.Canvas, width f64, height f64, values col.Vec<f64>, color sit.Rgba) void {
+    const last = values.Len() - 1
+    if last < 1 return
+    const step = width / f64.From(last)
+    canvas.MoveTo(0.0, height)
+    values.Each(fn(index i32, value f64) void capture(canvas, step, height) { canvas.LineTo(f64.From(index) * step, height - value * height) })
+    canvas.LineTo(width, height)
+    canvas.ClosePath()
+    canvas.SetSourceRgba(color.Red, color.Green, color.Blue, 0.18)
+    canvas.Fill()
+    values.Each(fn(index i32, value f64) void capture(canvas, step, height) {
+        const y = height - value * height
+        if index == 0 {
+            canvas.MoveTo(0.0, y)
+            return
+        }
+        canvas.LineTo(f64.From(index) * step, y)
+    })
+    canvas.SetSourceRgba(color.Red, color.Green, color.Blue, 1.0)
+    canvas.SetLineWidth(2.0)
+    canvas.Stroke()
+}
+
+fn hexColor(value String) sit.Rgba {
+    const parsed = sit.ParseRgba(value) else { panic("bad color") }
+    parsed
+}
+
+fn findBattery() String {
+    const root = "/sys/class/power_supply"
+    const opened = fs.OpenDir(root) else { return "" }
+    var folder = opened
+    var found = ""
+    while found == "" {
+        const read = folder.Next() else { break }
+        const entry = read else { break }
+        if text.StartsWith(entry, "BAT") { found = root + "/" + entry }
+    }
+    found
+}
+
+/// Creates a card with the processor, graphics, memory and battery charts.
+fn newStatsInstance() sit.WidgetRef {
+    const box = sit.NewBox(.Vertical, 8)
+    box.AddCssClass("overview-widget-card")
+    box.SetMarginStart(14)
+    box.SetMarginEnd(14)
+    box.SetMarginTop(12)
+    box.SetMarginBottom(12)
+    box.SetHexpand(true)
+    box.SetVexpand(true)
+    const key = sinty.WidgetKey(box)
+    var histories = col.NewMap<col.Vec<f64>>()
+    for name in ["cpu", "gpu", "memory", "battery"] { histories.Set(name, emptyHistory()) }
+    cards.Edit(fn(&all col.Map<cardState>) void capture(key, $histories) {
+        all.Set(key, cardState { histories = histories timer = 0 total = 0 idle = 0 turn = sinty.NewSharedCounter(0) sampling = false })
+    })
+    const card = statsCard {
+        box = box
+        cpu = newMeter(key, "cpu", "CPU", hexColor("#3584e4"))
+        gpu = newMeter(key, "gpu", "GPU", hexColor("#f39c12"))
+        memory = newMeter(key, "memory", "Memory", hexColor("#9b59b6"))
+        battery = newMeter(key, "battery", "Battery", hexColor("#33b35a"))
+        folder = findBattery()
+    }
+    box.Append(card.cpu.row)
+    card.gpu.row.SetVisible(false)
+    box.Append(card.gpu.row)
+    box.Append(card.memory.row)
+    if card.folder != "" { box.Append(card.battery.row) }
+    card.tick()
+    const starting = card.Clone()
+    discard box.OnMap(fn() void capture($starting) { starting.startSampling() })
+    const stopping = text.Copy(key)
+    discard box.OnUnmap(fn() void capture($stopping) { stopSampling(stopping) })
+    discard box.OnDestroy(fn() void capture($key) {
+        stopSampling(key)
+        cards.Edit(fn(&all col.Map<cardState>) void capture(key) { discard all.Remove(key) })
+    })
+    box.AsWidget()
+}
+
+fn milleOf(value f64) i32 {
+    if value < 0.0 return -1
+    const whole = i32.From(reals.Whole(value * 1000.0)) else { -1 }
+    whole
+}
+
+/// Reads the graphics load every second on a thread of its own, while the turn lasts.
+fn sampleGraphics(turn sinty.SharedCounter, mine i32, load sinty.SharedCounter, serial sinty.SharedCounter) void {
+    const running = turn.Clone()
+    const busy = load.Clone()
+    const count = serial.Clone()
+    discard sinty.RunInThread(fn() void capture($running, $busy, $count, mine) {
+        var monitor = system.NewSensorMonitor()
+        while running.Get() == mine {
+            monitor.Refresh()
+            if monitor.GpuSampling { monitor.ApplyNvidia(system.QueryNvidia()) }
+            busy.Set(milleOf(monitor.GpuUtilization))
+            count.Set(count.Get() + 1)
+            gio.Usleep(1000000)
+        }
+    }, fn() void {})
+}
+
+fn stopSampling(key String) void {
+    var timer u32 = 0
+    changeCard(key, fn(&state cardState) void capture(&timer) {
+        timer = state.timer
+        state.timer = 0
+        state.sampling = false
+        state.turn.Set(state.turn.Get() + 1)
+    })
+    if timer != 0 { discard sit.RemoveSource(timer) }
+}
+
+struct processorTimes {
+    total i64
+    idle i64
+}
+
+fn wholeNumber(value String) i64 {
+    const parsed = parse.I64(value) else { return 0 }
+    parsed
+}
+
+fn readProcessor() Option<processorTimes> {
+    const content = sinty.TryReadTextFile("/proc/stat") else { return .None }
+    const first = texts.Lines(content).At(0)
+    if !text.StartsWith(first, "cpu ") return .None
+    const fields = texts.Fields(first)
+    var total i64 = 0
+    var index = 1
+    while index < fields.Len() {
+        total += wholeNumber(fields.At(index))
+        index += 1
+    }
+    .Some(processorTimes { total = total idle = wholeNumber(fields.At(4)) })
+}
+
+fn readMemory() f64 {
+    const content = sinty.TryReadTextFile("/proc/meminfo") else { return 0.0 }
+    const lines = texts.Lines(content)
+    var total i64 = 0
+    var available i64 = 0
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        if text.StartsWith(line, "MemTotal:") { total = wholeNumber(texts.Fields(line).At(1)) }
+        if text.StartsWith(line, "MemAvailable:") { available = wholeNumber(texts.Fields(line).At(1)) }
+        index += 1
+    }
+    if total <= 0 return 0.0
+    1.0 - reals.Of(available) / reals.Of(total)
+}
+
+methods statsCard {
+    fn Clone(self) statsCard {
+        statsCard {
+            box = self.box cpu = self.cpu.Clone() gpu = self.gpu.Clone() memory = self.memory.Clone() battery = self.battery.Clone()
+            folder = text.Copy(self.folder)
+        }
+    }
+
+    fn key(self) String { sinty.WidgetKey(self.box) }
+
+    fn startSampling(self) void {
+        const key = self.key()
+        var ready = false
+        var turn = sinty.NewSharedCounter(0)
+        changeCard(key, fn(&state cardState) void capture(&ready, &turn) {
+            if state.sampling || state.timer != 0 return
+            state.sampling = true
+            state.turn.Set(state.turn.Get() + 1)
+            turn = state.turn.Clone()
+            ready = true
+        })
+        if !ready return
+        const mine = turn.Get()
+        const load = sinty.NewSharedCounter(-1)
+        const serial = sinty.NewSharedCounter(0)
+        sampleGraphics(turn, mine, load, serial)
+        const card = self.Clone()
+        var seen = 0
+        const timer = sit.AddTimeout(sit.PriorityDefault(), 1000, fn() bool capture($card, $load, $serial, var seen) {
+            card.tick()
+            const now = serial.Get()
+            if now != seen {
+                seen = now
+                card.showGraphics(load.Get())
+            }
+            true
+        })
+        changeCard(key, fn(&state cardState) void capture(timer) { state.timer = timer })
+    }
+
+    fn showGraphics(self, load i32) void {
+        self.gpu.row.SetVisible(load >= 0)
+        if load < 0 return
+        self.gpu.show(self.key(), reals.Of(i64.From(load)) / 1000.0, "")
+    }
+
+    fn processorShare(self) f64 {
+        const now = readProcessor() else { return 0.0 }
+        var share = 0.0
+        changeCard(self.key(), fn(&state cardState) void capture(now, &share) {
+            const spent = now.total - state.total
+            const rested = now.idle - state.idle
+            if state.total > 0 && spent > 0 { share = 1.0 - reals.Of(rested) / reals.Of(spent) }
+            state.total = now.total
+            state.idle = now.idle
+        })
+        share
+    }
+
+    fn tick(self) void {
+        const key = self.key()
+        self.cpu.show(key, self.processorShare(), "")
+        self.memory.show(key, readMemory(), "")
+        if self.folder == "" return
+        const capacity = sinty.TryReadTextFile(self.folder + "/capacity") else { return }
+        const status = sinty.TryReadTextFile(self.folder + "/status") else { "" }
+        const charging = texts.Trim(status) == "Charging"
+        self.battery.show(key, reals.Of(wholeNumber(texts.Trim(capacity))) / 100.0, if charging { " (charging)" } else { "" })
+    }
+}
+
+methods meter {
+    fn Clone(self) meter { meter { name = text.Copy(self.name) row = self.row value = self.value chart = self.chart } }
+}
