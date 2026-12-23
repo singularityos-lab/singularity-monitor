@@ -2,7 +2,7 @@ package main
 
 import sinty.collections as col
 
-fn expect(held bool, what String) void { if !held { fail(what) } }
+fn verify(held bool, what String) void { if !held { fail(what) } }
 
 fn row(pid i32, name String, key String, memory i64) processInfo {
     var made = newProcessInfo(pid, name)
@@ -30,46 +30,46 @@ test "/monitor/process-rows" {
     var list = newProcessList()
     const rows = sampleRows(row(200, "browser", "browser", 2000))
     list.update(rows, "")
-    expect(list.count() == 1, "list.count() == 1")
+    verify(list.count() == 1, "list.count() == 1")
     match list.subject(0) {
         Group(group): {
-            expect(group.count() == 2, "group.count() == 2")
-            expect(group.memory == 3000, "group.memory == 3000")
+            verify(group.count() == 2, "group.count() == 2")
+            verify(group.memory == 3000, "group.memory == 3000")
         }
-        _: expect(false, "false")
+        _: verify(false, "false")
     }
     list.toggleGroup("browser")
-    expect(list.count() == 3, "list.count() == 3")
+    verify(list.count() == 3, "list.count() == 3")
     list.update(rows, "")
-    expect(list.count() == 3, "list.count() == 3")
+    verify(list.count() == 3, "list.count() == 3")
     list.setGrouped(false)
     list.update(rows, "")
-    expect(list.count() == 2, "list.count() == 2")
-    expect(pidAt(list, 0) != pidAt(list, 1), "pidAt(list, 0) != pidAt(list, 1)")
+    verify(list.count() == 2, "list.count() == 2")
+    verify(pidAt(list, 0) != pidAt(list, 1), "pidAt(list, 0) != pidAt(list, 1)")
     list.update(rows, "200")
-    expect(list.count() == 1, "list.count() == 1")
-    expect(pidAt(list, 0) == 200, "pidAt(list, 0) == 200")
+    verify(list.count() == 1, "list.count() == 1")
+    verify(pidAt(list, 0) == 200, "pidAt(list, 0) == 200")
     list.setGrouped(true)
     list.update(sampleRows(row(200, "other", "", 2000)), "other")
-    expect(list.count() == 1, "list.count() == 1")
+    verify(list.count() == 1, "list.count() == 1")
 }
 
 test "/monitor/fuzzy" {
-    expect(fuzzyMatch("firefox", "ffx"), "fuzzyMatch('firefox', 'ffx')")
-    expect(!fuzzyMatch("firefox", "xf"), "!fuzzyMatch('firefox', 'xf')")
-    expect(fuzzyMatch("anything", ""), "fuzzyMatch('anything', '')")
+    verify(fuzzyMatch("firefox", "ffx"), "fuzzyMatch('firefox', 'ffx')")
+    verify(!fuzzyMatch("firefox", "xf"), "!fuzzyMatch('firefox', 'xf')")
+    verify(fuzzyMatch("anything", ""), "fuzzyMatch('anything', '')")
 }
 
 test "/monitor/disk-devices" {
-    expect(isDiskDevice("sda"), "isDiskDevice('sda')")
-    expect(!isDiskDevice("sda1"), "!isDiskDevice('sda1')")
-    expect(isDiskDevice("nvme0n1"), "isDiskDevice('nvme0n1')")
-    expect(!isDiskDevice("nvme0n1p1"), "!isDiskDevice('nvme0n1p1')")
-    expect(!isDiskDevice("loop0"), "!isDiskDevice('loop0')")
-    expect(!isDiskDevice("dm-0"), "!isDiskDevice('dm-0')")
+    verify(isDiskDevice("sda"), "isDiskDevice('sda')")
+    verify(!isDiskDevice("sda1"), "!isDiskDevice('sda1')")
+    verify(isDiskDevice("nvme0n1"), "isDiskDevice('nvme0n1')")
+    verify(!isDiskDevice("nvme0n1p1"), "!isDiskDevice('nvme0n1p1')")
+    verify(!isDiskDevice("loop0"), "!isDiskDevice('loop0')")
+    verify(!isDiskDevice("dm-0"), "!isDiskDevice('dm-0')")
 }
 
 test "/monitor/sizes" {
-    expect(formatKb(512) == "512 KB", "formatKb(512) == '512 KB'")
-    expect(parseKb("VmRSS:\t  1234 kB") == 1234, "parseKb('VmRSS:t 1234 kB') == 1234")
+    verify(formatKb(512) == "512 KB", "formatKb(512) == '512 KB'")
+    verify(parseKb("VmRSS:\t  1234 kB") == 1234, "parseKb('VmRSS:t 1234 kB') == 1234")
 }

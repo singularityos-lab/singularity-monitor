@@ -119,8 +119,8 @@ fn historyOf(key String, name String) col.Vec<f64> {
     found
 }
 
-fn changeCard(key String, $act fn(&cardState) void) void {
-    cards.Edit(fn(&all col.Map<cardState>) void capture(key, $act) { discard all.Edit(key, $act) })
+fn changeCard(key String, act fn(&cardState) void) void {
+    cards.Edit(fn(&all col.Map<cardState>) void capture(key, act) { discard all.Edit(key, act) })
 }
 
 fn pushValue(key String, name String, value f64) void {
@@ -199,8 +199,13 @@ fn newStatsInstance() sit.WidgetRef {
     const key = sinty.WidgetKey(box)
     var histories = col.NewMap<col.Vec<f64>>()
     for name in ["cpu", "gpu", "memory", "battery"] { histories.Set(name, emptyHistory()) }
-    cards.Edit(fn(&all col.Map<cardState>) void capture(key, $histories) {
-        all.Set(key, cardState { histories = histories timer = 0 total = 0 idle = 0 turn = sinty.NewSharedCounter(0) sampling = false })
+    var made Option<cardState> = .Some(cardState {
+        histories = histories timer = 0 total = 0 idle = 0 turn = sinty.NewSharedCounter(0) sampling = false
+    })
+    cards.Edit(fn(&all col.Map<cardState>) void capture(key, &made) {
+        const taken = replace made with .None
+        const state = taken else { return }
+        all.Set(key, $state)
     })
     const card = statsCard {
         box = box
