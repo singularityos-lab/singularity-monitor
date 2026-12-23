@@ -1,0 +1,272 @@
+package main
+
+import sinty.collections as col
+import std.format
+import std.text
+import texts
+
+/// A line of the memory maps of a process.
+struct memoryMapEntry implements col.Cloner<memoryMapEntry> {
+    addr String
+    size String
+    perms String
+    name String
+
+    fn Clone(self) memoryMapEntry {
+        memoryMapEntry {
+            addr = text.Copy(self.addr) size = text.Copy(self.size) perms = text.Copy(self.perms) name = text.Copy(self.name)
+        }
+    }
+}
+
+/// A file a process holds open.
+struct openFileEntry implements col.Cloner<openFileEntry> {
+    fd String
+    kind String
+    path String
+
+    fn Clone(self) openFileEntry {
+        openFileEntry { fd = text.Copy(self.fd) kind = text.Copy(self.kind) path = text.Copy(self.path) }
+    }
+}
+
+struct processInfo implements col.Cloner<processInfo> {
+    pid i32
+    name String
+    icon String
+    user String
+    cpu f64
+    memory i64
+    gpu f64
+    gpuMemory i64
+    received f64
+    sent f64
+    state String
+    groupKey String
+    userTicks i64
+    systemTicks i64
+    serial u64
+
+    fn Clone(self) processInfo {
+        processInfo {
+            pid = self.pid name = text.Copy(self.name) icon = text.Copy(self.icon) user = text.Copy(self.user)
+            cpu = self.cpu memory = self.memory gpu = self.gpu gpuMemory = self.gpuMemory
+            received = self.received sent = self.sent state = text.Copy(self.state) groupKey = text.Copy(self.groupKey)
+            userTicks = self.userTicks systemTicks = self.systemTicks serial = self.serial
+        }
+    }
+}
+
+fn newProcessInfo(pid i32, name String) processInfo {
+    processInfo {
+        pid = pid name = text.Copy(name) icon = "system-run-symbolic" user = "" cpu = 0.0 memory = 0 gpu = 0.0
+        gpuMemory = 0 received = 0.0 sent = 0.0 state = "" groupKey = "" userTicks = 0 systemTicks = 0 serial = 0
+    }
+}
+
+/// Processes with the same name; the closed group shows their sums, the open one each of them.
+struct processGroup implements col.Cloner<processGroup> {
+    name String
+    icon String
+    cpu f64
+    memory i64
+    gpu f64
+    gpuMemory i64
+    received f64
+    sent f64
+    expanded bool
+    serial u64
+    processes col.Vec<processInfo>
+
+    fn Clone(self) processGroup {
+        processGroup {
+            name = text.Copy(self.name) icon = text.Copy(self.icon) cpu = self.cpu memory = self.memory gpu = self.gpu
+            gpuMemory = self.gpuMemory received = self.received sent = self.sent expanded = self.expanded
+            serial = self.serial processes = col.CloneVec(self.processes)
+        }
+    }
+
+    fn count(self) i32 { self.processes.Len() }
+
+    fn add(&self, $process processInfo) void {
+        self.cpu += process.cpu
+        self.memory += process.memory
+        const gpu = self.gpu + process.gpu
+        self.gpu = if gpu > 100.0 { 100.0 } else { gpu }
+        self.gpuMemory += process.gpuMemory
+        self.received += process.received
+        self.sent += process.sent
+        self.processes.Push($process)
+    }
+}
+
+/// A row of the list: a group, or one of its processes when process is not negative.
+struct listRow {
+    group i32
+    process i32
+}
+
+enum rowSubject {
+    Group(processGroup)
+    Process(processInfo)
+    Nothing
+}
+
+/// The rows of the process list, grouped under expandable rows or flat.
+struct processList {
+    groups col.Vec<processGroup>
+    rows col.Vec<listRow>
+    grouped bool
+    search String
+    serial u64
+
+    fn count(self) i32 { self.rows.Len() }
+
+    fn subject(self, position i32) rowSubject {
+        if position < 0 || position >= self.rows.Len() return .Nothing
+        var place = listRow { group = 0 process = -1 }
+        self.rows.Visit(position, fn(found listRow) void capture(&place) { place = found })
+        const group = col.At(self.groups, place.group)
+        if place.process < 0 return .Group(group)
+        .Process(col.At(group.processes, place.process))
+    }
+
+    /// Returns the number that tells the object of a row from every other one.
+    fn identity(self, position i32) u64 {
+        match self.subject(position) {
+            Group(group): group.serial
+            Process(process): process.serial
+            Nothing: 0
+        }
+    }
+
+    fn matches(self, process processInfo) bool {
+        if text.IsEmpty(self.search) return true
+        const wanted = texts.Lower(self.search)
+        const name = texts.Lower(process.name)
+        if text.Contains(name, wanted) return true
+        if text.Contains(format.I64(i64.From(process.pid)), wanted) return true
+        fuzzyMatch(name, wanted)
+    }
+
+    fn groupAt(self, key String) i32 {
+        var found = -1
+        self.groups.Each(fn(index i32, group processGroup) void capture(&found, key) {
+            if found < 0 && text.Equal(group.name, key) { found = index }
+        })
+        found
+    }
+
+    fn update(&self, processes col.Vec<processInfo>, search String) void {
+        self.search = text.Copy(search)
+        var open = texts.NewList()
+        self.groups.Each(fn(index i32, group processGroup) void capture(&open) {
+            discard index
+            if group.expanded { open.Append(text.Copy(group.name)) }
+        })
+        self.groups = col.NewVec<processGroup>()
+        var seen = col.NewMap<bool>()
+        var places = col.NewMap<i32>()
+        var index = 0
+        while index < processes.Len() {
+            var process = col.At(processes, index)
+            index += 1
+            const id = format.I64(i64.From(process.pid))
+            if seen.Has(id) continue
+            seen.Set(id, true)
+            if !self.matches(process) continue
+            const key = if text.IsEmpty(process.groupKey) { text.Copy(process.name) } else { text.Copy(process.groupKey) }
+            var place = -1
+            discard places.Visit(key, fn(found i32) void capture(&place) { place = found })
+            if place < 0 {
+                place = self.groups.Len()
+                places.Set(key, place)
+                self.serial += 1
+                self.groups.Push(processGroup {
+                    name = text.Copy(key) icon = text.Copy(process.icon) cpu = 0.0 memory = 0 gpu = 0.0 gpuMemory = 0
+                    received = 0.0 sent = 0.0 expanded = open.Contains(key) serial = self.serial
+                    processes = col.NewVec<processInfo>()
+                })
+            }
+            self.serial += 1
+            process.serial = self.serial
+            var pending Option<processInfo> = .Some($process)
+            self.groups.Edit(place, fn(&group processGroup) void capture(&pending) {
+                match replace pending with .None {
+                    Some(taken): group.add($taken)
+                    None: {}
+                }
+            })
+        }
+        self.rebuild()
+    }
+
+    fn rebuild(&self) void {
+        self.rows = col.NewVec<listRow>()
+        if self.grouped {
+            self.groups.Sort(fn(left processGroup, right processGroup) i32 { busierFirst(left.cpu, right.cpu) })
+        }
+        var at = 0
+        while at < self.groups.Len() {
+            var count = 0
+            var expanded = false
+            const grouped = self.grouped
+            self.groups.Edit(at, fn(&group processGroup) void capture(&count, &expanded, grouped) {
+                count = group.count()
+                expanded = group.expanded
+                if grouped && expanded && count > 1 {
+                    group.processes.Sort(fn(left processInfo, right processInfo) i32 { busierFirst(left.cpu, right.cpu) })
+                }
+            })
+            if grouped && count > 1 { self.rows.Push(listRow { group = at process = -1 }) }
+            if !grouped || count == 1 || expanded {
+                var inner = 0
+                while inner < count {
+                    self.rows.Push(listRow { group = at process = inner })
+                    inner += 1
+                }
+            }
+            at += 1
+        }
+    }
+
+    fn setGrouped(&self, grouped bool) void {
+        self.grouped = grouped
+        self.rebuild()
+    }
+
+    fn setSearch(&self, search String) void {
+        self.search = text.Copy(search)
+        self.rebuild()
+    }
+
+    fn toggleGroup(&self, key String) void {
+        const place = self.groupAt(key)
+        if place < 0 return
+        self.groups.Edit(place, fn(&group processGroup) void { group.expanded = !group.expanded })
+        self.rebuild()
+    }
+}
+
+fn busierFirst(left f64, right f64) i32 {
+    if right > left return 1
+    if right < left return -1
+    0
+}
+
+fn newProcessList() processList {
+    processList { groups = col.NewVec<processGroup>() rows = col.NewVec<listRow>() grouped = true search = "" serial = 0 }
+}
+
+/// Tells whether the letters of query appear in value in the same order.
+fn fuzzyMatch(value String, query String) bool {
+    const size = text.ByteLen(value)
+    const wanted = text.ByteLen(query)
+    var at u64 = 0
+    var found u64 = 0
+    while at < size && found < wanted {
+        if texts.ByteAt(value, at) == texts.ByteAt(query, found) { found += 1 }
+        at += 1
+    }
+    found == wanted
+}

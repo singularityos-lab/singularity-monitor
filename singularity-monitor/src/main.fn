@@ -1,0 +1,12 @@
+package main
+
+import sinty
+import sinty.i18n as i18n
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-monitor", i18n.ProgramLocaleDirectory())
+    sinty.RunApp<monitorApp>(monitorId(), "singularity-monitor", tr("System Monitor"), true, args, fn(host sinty.AppHost) monitorApp {
+        keepHost(host)
+        monitorApp { held = true }
+    })
+}

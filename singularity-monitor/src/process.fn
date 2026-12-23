@@ -1,0 +1,359 @@
+package main
+
+import reals
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.numeric as numeric
+import sit.gio as gio
+import std.format
+import std.fs
+import std.text
+import texts
+
+extern c fn nativeSignal(pid i32, sent i32) i32 as monitor_signal
+
+extern c fn nativeErrorText(code i32, &result String) void as monitor_error_text
+
+extern c fn nativeProcess() i32 as monitor_process
+
+extern c fn nativeUser() i64 as monitor_user
+
+extern c fn nativePageSize() i64 as monitor_page_size
+
+extern c fn nativeProcessors() i32 as monitor_processors
+
+extern c fn nativeUserName(user i64, &result String) i32 as monitor_user_name
+
+extern c fn nativePathOwner(path String) i64 as monitor_path_owner
+
+extern c fn nativeAllocatedSize(path String) i64 as monitor_allocated_size
+
+fn signalKill() i32 { 9 }
+
+fn signalTerminate() i32 { 15 }
+
+fn signalContinue() i32 { 18 }
+
+fn signalStop() i32 { 19 }
+
+/// Sends a signal and returns zero, or the number of the error.
+fn sendSignal(pid i32, sent i32) i32 {
+    // SAFETY: the call takes plain integers only.
+    unsafe { return nativeSignal(pid, sent) }
+}
+
+fn errorText(code i32) String {
+    var shown = ""
+    // SAFETY: the helper writes a string owned by the caller.
+    unsafe { nativeErrorText(code, &shown) }
+    shown
+}
+
+fn ownProcess() i32 {
+    // SAFETY: the call has no arguments and no failure.
+    unsafe { return nativeProcess() }
+}
+
+fn ownUser() i64 {
+    // SAFETY: the call has no arguments and no failure.
+    unsafe { return nativeUser() }
+}
+
+fn pageSize() i64 {
+    // SAFETY: the call has no arguments and no failure.
+    unsafe { return nativePageSize() }
+}
+
+fn processorCount() i32 {
+    // SAFETY: the call has no arguments and no failure.
+    unsafe { return nativeProcessors() }
+}
+
+/// Returns the name of a user, or the number when there is no such account.
+fn userName(user i64) String {
+    var shown = ""
+    var found = 0
+    // SAFETY: the helper writes a string owned by the caller.
+    unsafe { found = nativeUserName(user, &shown) }
+    if found == 0 return format.I64(user)
+    shown
+}
+
+fn pathOwner(path String) i64 {
+    // SAFETY: the path is only read during the call.
+    unsafe { return nativePathOwner(path) }
+}
+
+fn allocatedSize(path String) i64 {
+    // SAFETY: the path is only read during the call.
+    unsafe { return nativeAllocatedSize(path) }
+}
+
+fn number(value i64) String { format.I64(value) }
+
+fn small(value i32) String { format.I64(i64.From(value)) }
+
+/// Narrows a number, or gives zero when it does not fit.
+fn smallOf(value i64) i32 {
+    match i32.From(value) {
+        Ok(found): found
+        Err(_): 0
+    }
+}
+
+fn procPath(pid i32, name String) String { "/proc/" + small(pid) + "/" + name }
+
+/// Lists the names inside a directory.
+fn directoryNames(path String) texts.List {
+    var names = texts.NewList()
+    const opened = fs.OpenDir(path) else { return names }
+    var reader = opened
+    while true {
+        const next = reader.Next() else { break }
+        match next {
+            Some(name): names.Append($name)
+            None: { break }
+        }
+    }
+    names
+}
+
+fn runningProcesses() col.Vec<i32> {
+    const names = directoryNames("/proc")
+    var found = col.NewVec<i32>()
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        if texts.IsDigit(texts.ByteAt(name, 0)) { found.Push(numeric.ParseInt(name)) }
+    }
+    found
+}
+
+fn lines(value String) texts.List { texts.Split(value, 10) }
+
+fn baseName(path String) String {
+    const parts = texts.Split(path, 47)
+    var index = parts.Len() - 1
+    while index >= 0 {
+        if parts.At(index) != "" return parts.At(index)
+        index -= 1
+    }
+    if path == "" { "." } else { "/" }
+}
+
+/// Returns the first argument a process was started with.
+fn startedFrom(pid i32) String {
+    const line = sinty.ReadTextFile(procPath(pid, "cmdline"))
+    var end u64 = 0
+    const size = text.ByteLen(line)
+    while end < size && texts.ByteAt(line, end) != 0 { end += 1 }
+    texts.Slice(line, 0, end)
+}
+
+/// Returns the arguments of a process separated by spaces.
+fn commandLine(pid i32) String {
+    const line = sinty.ReadTextFile(procPath(pid, "cmdline"))
+    const size = text.ByteLen(line)
+    var shown = ""
+    var start u64 = 0
+    var at u64 = 0
+    while at < size {
+        if texts.ByteAt(line, at) == 0 {
+            shown += texts.Slice(line, start, at) + " "
+            start = at + 1
+        }
+        at += 1
+    }
+    if start < size { shown += texts.Slice(line, start, size) }
+    texts.Trim(shown)
+}
+
+/// Reads the number of kilobytes of a line such as VmRSS: 1234 kB.
+fn parseKb(line String) i64 {
+    const parts = texts.Split(line, 58)
+    if parts.Len() < 2 return 0
+    numeric.ParseInt64(texts.Split(texts.Trim(parts.At(1)), 32).At(0))
+}
+
+fn realOf(value i64) f64 { reals.Of(value) }
+
+fn formatKb(kb i64) String {
+    if kb >= 1048576 return i18n.FormatFixed(realOf(kb) / 1048576.0, 1) + " GB"
+    if kb >= 1024 return i18n.FormatFixed(realOf(kb) / 1024.0, 1) + " MB"
+    number(kb) + " KB"
+}
+
+fn formatBytes(size i64) String {
+    const shown = u64.From(size) else { return gio.FormatSize(0) }
+    gio.FormatSize(shown)
+}
+
+fn wholeOf(value f64) i64 { reals.Whole(value) }
+
+fn formatRate(bytesPerSecond f64) String {
+    if bytesPerSecond < 1.0 return ""
+    i18n.Fill1(tr("%s/s"), formatBytes(wholeOf(bytesPerSecond)))
+}
+
+fn tr(message String) String { i18n.TrIn("singularity-monitor", message) }
+
+/// Tells whether a device is a whole disk rather than a partition or a mapped volume.
+fn isDiskDevice(device String) bool {
+    if text.StartsWith(device, "sd") || text.StartsWith(device, "vd") || text.StartsWith(device, "hd") {
+        const size = text.ByteLen(device)
+        return size == 3 || size > 3 && !texts.IsDigit(texts.ByteAt(device, 3))
+    }
+    if text.StartsWith(device, "nvme") || text.StartsWith(device, "mmcblk") return !text.Contains(device, "p")
+    false
+}
+
+/// Ticks of the clock in a second.
+fn clockRate() i64 { 100 }
+
+/// Counts the processors the kernel reports, from 1 to 128.
+fn countCores() i32 {
+    const list = lines(sinty.ReadTextFile("/proc/stat"))
+    var count = 0
+    var index = 0
+    while index < list.Len() {
+        const line = list.At(index)
+        index += 1
+        if text.StartsWith(line, "cpu") && !text.StartsWith(line, "cpu ") { count += 1 }
+    }
+    if count < 1 return 1
+    if count > 128 return 128
+    count
+}
+
+/// Reads the name, the times, the memory and the owner of a process.
+fn scanProcess(pid i32) Option<processInfo> {
+    const name = sinty.TryReadTextFile(procPath(pid, "comm")) else { return .None }
+    const stat = sinty.TryReadTextFile(procPath(pid, "stat")) else { return .None }
+    const parts = texts.Split(stat, 32)
+    if parts.Len() < 17 return .None
+    var info = newProcessInfo(pid, texts.Trim(name))
+    info.userTicks = numeric.ParseInt64(parts.At(13))
+    info.systemTicks = numeric.ParseInt64(parts.At(14))
+    info.state = parts.At(2)
+    const status = lines(sinty.ReadTextFile(procPath(pid, "status")))
+    var index = 0
+    while index < status.Len() {
+        const line = status.At(index)
+        index += 1
+        if text.StartsWith(line, "VmRSS:") {
+            info.memory = parseKb(line)
+            break
+        }
+    }
+    const owner = pathOwner("/proc/" + small(pid))
+    info.user = if owner < 0 { "" } else { userName(owner) }
+    .Some(info)
+}
+
+fn scanProcesses() col.Vec<processInfo> {
+    const running = runningProcesses()
+    var found = col.NewVec<processInfo>()
+    var index = 0
+    while index < running.Len() {
+        var pid = 0
+        running.Visit(index, fn(value i32) void capture(&pid) { pid = value })
+        index += 1
+        match scanProcess(pid) {
+            Some(info): found.Push($info)
+            None: {}
+        }
+    }
+    found
+}
+
+fn genericIcon() String { "system-run-symbolic" }
+
+@threadlocal
+var iconByName col.Map<String> = col.NewMap<String>()
+
+@threadlocal
+var iconByCommand Option<col.Map<String>> = .None
+
+fn commandIcons() col.Map<String> {
+    var icons = col.NewMap<String>()
+    gio.AppInfoGetAll().Each(fn(index i32, app gio.AppInfo) void capture(&icons) {
+        discard index
+        const command = app.GetExecutable() else { return }
+        if command == "" return
+        const shown = app.GetIcon() else { return }
+        var icon = shown
+        const name = gio.IconToString(&icon) else { return }
+        icons.Set(baseName(command), text.Copy(name))
+        icons.Set(command, $name)
+    })
+    icons
+}
+
+fn iconOfCommand(command String) String {
+    if iconByCommand.With(fn(held Option<col.Map<String>>) bool { held.IsNone() }) {
+        var icons Option<col.Map<String>> = .Some(commandIcons())
+        iconByCommand.Edit(fn(&held Option<col.Map<String>>) void capture(&icons) { held = replace icons with .None })
+    }
+    iconByCommand.With(fn(held Option<col.Map<String>>) String capture(command) {
+        var found = ""
+        match held {
+            Some(icons): { discard icons.Visit(command, fn(icon String) void capture(&found) { found = text.Copy(icon) }) }
+            None: {}
+        }
+        found
+    })
+}
+
+/// Returns the icon of the app a process belongs to.
+fn processIcon(name String, pid i32) String {
+    var icon = iconByName.With(fn(held col.Map<String>) String capture(name) {
+        var found = ""
+        discard held.Visit(name, fn(kept String) void capture(&found) { found = text.Copy(kept) })
+        found
+    })
+    if icon != "" return icon
+    icon = iconOfCommand(name)
+    if icon == "" {
+        const program = startedFrom(pid)
+        if program != "" {
+            icon = iconOfCommand(baseName(program))
+            if icon == "" { icon = iconOfCommand(program) }
+        }
+    }
+    if icon == "" && text.StartsWith(name, "singularity-") { icon = iconOfCommand(texts.Slice(name, 11, text.ByteLen(name))) }
+    if icon == "" { icon = genericIcon() }
+    const kept = text.Copy(icon)
+    iconByName.Edit(fn(&held col.Map<String>) void capture(name, kept) { held.Set(name, text.Copy(kept)) })
+    icon
+}
+
+/// Reads one process with the icon of its app.
+fn readProcess(pid i32) Option<processInfo> {
+    const found = scanProcess(pid) else { return .None }
+    var info = found
+    info.icon = processIcon(info.name, pid)
+    .Some(info)
+}
+
+/// Returns the control group of the app a process belongs to.
+fn appScopeOf(pid i32) Option<String> {
+    const list = lines(sinty.ReadTextFile(procPath(pid, "cgroup")))
+    var index = 0
+    while index < list.Len() {
+        const line = list.At(index)
+        index += 1
+        if !text.StartsWith(line, "0::") continue
+        const path = texts.Trim(texts.Slice(line, 3, text.ByteLen(line)))
+        const leaf = baseName(path)
+        if text.StartsWith(leaf, "app-") && text.EndsWith(leaf, ".scope") && text.ByteLen(leaf) > 10 return .Some(path)
+    }
+    .None
+}
+
+fn scopePaused(scope String) bool {
+    text.Contains(sinty.ReadTextFile("/sys/fs/cgroup" + scope + "/cgroup.events"), "frozen 1")
+}
+
+fn bootId() String { texts.Trim(sinty.ReadTextFile("/proc/sys/kernel/random/boot_id")) }

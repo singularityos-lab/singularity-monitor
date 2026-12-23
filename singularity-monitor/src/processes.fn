@@ -1,0 +1,547 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.system as system
+import sit
+import std.text
+import texts
+
+/// The process list and what it needs between two readings.
+struct processState {
+    list processList
+    store Option<sit.ListStore>
+    chosen Option<sit.SingleSelection>
+    table Option<sinty.DataListView>
+    before col.Map<i64>
+    menuOpen bool
+    pendingRefresh bool
+    collecting bool
+}
+
+@threadlocal
+var processes processState = processState {
+    list = newProcessList() store = .None chosen = .None table = .None before = col.NewMap<i64>()
+    menuOpen = false pendingRefresh = false collecting = false
+}
+
+struct graphicsMeter { reader own system.ProcessGpuUsage }
+
+@threadlocal
+var graphicsUse graphicsMeter = graphicsMeter { reader = system.NewProcessGpuUsage("/proc") }
+
+@threadlocal
+var networkUse system.ProcessNetworkUsage = system.NewProcessNetworkUsage()
+
+fn refreshSeconds() u32 { 5 }
+
+fn subjectAt(position u32) rowSubject {
+    const place = i32.From(position) else { return .Nothing }
+    processes.With(fn(held processState) rowSubject capture(place) { held.list.subject(place) })
+}
+
+fn selection() sit.SingleSelection {
+    const found = processes.With(fn(held processState) Option<sit.SingleSelection> { held.chosen }) else {
+        panic("the process list is not built yet")
+    }
+    found
+}
+
+/// Puts the rows of the list into the model the table shows.
+fn showRows() void {
+    const store = processes.With(fn(held processState) Option<sit.ListStore> { held.store }) else { return }
+    const count = processes.With(fn(held processState) i32 { held.list.count() })
+    const wide = u32.From(count) else { return }
+    store.SpliceWith(0, store.GetNItems(), wide, fn(place u32) sit.ModelItem {
+        const index = i32.From(place) else { return .Key(0) }
+        .Key(processes.With(fn(held processState) u64 capture(index) { held.list.identity(index) }))
+    })
+}
+
+fn searchProcesses(value String) void {
+    const wanted = texts.Lower(texts.Trim(value))
+    processes.Edit(fn(&held processState) void capture(wanted) { held.list.setSearch(wanted) })
+    showRows()
+    refreshProcesses()
+}
+
+fn shownSearch() String { processes.With(fn(held processState) String { text.Copy(held.list.search) }) }
+
+/// Reads every process again on a worker thread, unless a reading is under way.
+fn refreshProcesses() void {
+    const busy = processes.Edit(fn(&held processState) bool {
+        const running = held.collecting
+        held.collecting = true
+        running
+    })
+    if busy return
+    const queued = sinty.RunWithResult<col.Vec<processInfo>>(
+        fn() col.Vec<processInfo> { scanProcesses() },
+        fn(found col.Vec<processInfo>) void { showProcesses(found) })
+    if !queued { processes.Edit(fn(&held processState) void { held.collecting = false }) }
+}
+
+fn sampleUse() void {
+    graphicsUse.Edit(fn(&held graphicsMeter) void { held.reader.Sample() })
+    networkUse.Edit(fn(&held system.ProcessNetworkUsage) void { held.Sample() })
+}
+
+fn gpuShare(pid i32) f64 { graphicsUse.With(fn(held graphicsMeter) f64 capture(pid) { held.reader.Busy(pid) }) }
+
+fn gpuMemory(pid i32) i64 { graphicsUse.With(fn(held graphicsMeter) i64 capture(pid) { held.reader.Memory(pid) }) }
+
+fn showProcesses(found col.Vec<processInfo>) void {
+    processes.Edit(fn(&held processState) void { held.collecting = false })
+    sampleUse()
+    const span = realOf(clockRate()) * realOf(i64.From(refreshSeconds())) * realOf(i64.From(countCores()))
+    var ready = col.NewVec<processInfo>()
+    var ticks = col.NewMap<i64>()
+    found.Each(fn(index i32, scanned processInfo) void capture(&ready, &ticks, span) {
+        discard index
+        var info = scanned.Clone()
+        info.icon = processIcon(info.name, info.pid)
+        const key = small(info.pid)
+        const now = info.userTicks + info.systemTicks
+        processes.With(fn(held processState) void capture(&info, key, now, span) {
+            discard held.before.Visit(key, fn(before i64) void capture(&info, now, span) {
+                const share = realOf(now - before) / span * 100.0
+                info.cpu = if share < 0.0 { 0.0 } else { if share > 999.0 { 999.0 } else { share } }
+            })
+        })
+        ticks.Set(key, now)
+        info.gpu = gpuShare(info.pid)
+        info.gpuMemory = gpuMemory(info.pid)
+        info.received = networkUse.With(fn(held system.ProcessNetworkUsage) f64 capture(info) { held.ReceivedRate(info.pid) })
+        info.sent = networkUse.With(fn(held system.ProcessNetworkUsage) f64 capture(info) { held.SentRate(info.pid) })
+        info.groupKey = if text.StartsWith(info.name, "singularity-") {
+            texts.Slice(info.name, 11, text.ByteLen(info.name))
+        } else {
+            text.Copy(info.name)
+        }
+        ready.Push($info)
+    })
+    var pending Option<col.Map<i64>> = .Some($ticks)
+    processes.Edit(fn(&held processState) void capture(ready, &pending) {
+        match replace pending with .None {
+            Some(taken): { held.before = $taken }
+            None: {}
+        }
+        const wanted = text.Copy(held.list.search)
+        held.list.update(ready, wanted)
+    })
+    showRows()
+}
+
+/// Runs change on the processes a menu acts on, and reads them again when the menu closes.
+fn signalAll(list col.Vec<processInfo>, sent i32) void {
+    list.Each(fn(index i32, info processInfo) void capture(sent) {
+        discard index
+        discard sendSignal(info.pid, sent)
+    })
+}
+
+fn askRefresh() void { processes.Edit(fn(&held processState) void { held.pendingRefresh = true }) }
+
+fn menuShown() bool { processes.With(fn(held processState) bool { held.menuOpen }) }
+
+/// Returns the processes of the chosen row.
+fn selectedProcesses() col.Vec<processInfo> {
+    var found = col.NewVec<processInfo>()
+    const model = processes.With(fn(held processState) Option<sit.SingleSelection> { held.chosen }) else { return found }
+    const marked = model.GetSelection()
+    var index u32 = 0
+    const count = marked.GetSize()
+    while u64.From(index) < count {
+        match subjectAt(marked.GetNth(index)) {
+            Process(info): found.Push($info)
+            Group(group): {
+                group.processes.Each(fn(at i32, info processInfo) void capture(&found) {
+                    discard at
+                    found.Push(info.Clone())
+                })
+            }
+            Nothing: {}
+        }
+        index += 1
+    }
+    found
+}
+
+fn positionOf(pid i32) Option<u32> {
+    processes.With(fn(held processState) Option<u32> capture(pid) {
+        var index = 0
+        while index < held.list.count() {
+            match held.list.subject(index) {
+                Process(info): {
+                    if info.pid == pid {
+                        const place = u32.From(index) else { return .None }
+                        return .Some(place)
+                    }
+                }
+                _: {}
+            }
+            index += 1
+        }
+        .None
+    })
+}
+
+fn selectProcess(pid i32) void {
+    const place = positionOf(pid) else { return }
+    selection().SetSelected(place)
+}
+
+/// Chooses a process, scrolls to it and returns what is known of it.
+fn revealProcess(pid i32) Option<processInfo> {
+    const place = positionOf(pid) else { return .None }
+    selection().SetSelected(place)
+    match processes.With(fn(held processState) Option<sit.ColumnView> {
+        match held.table {
+            Some(table): .Some(table.Columns())
+            None: .None
+        }
+    }) {
+        Some(columns): columns.ScrollTo(place, .None, sit.ListScrollFocus() | sit.ListScrollSelect(), sit.NewScrollInfo())
+        None: {}
+    }
+    match subjectAt(place) {
+        Process(info): .Some(info)
+        _: .None
+    }
+}
+
+fn buildProcesses() sit.WidgetRef {
+    const store = sit.NewListStore()
+    const model = sit.NewSingleSelection(store)
+    const table = sinty.NewGroupedDataListView()
+    sinty.MarkMigrationLive(table.Root)
+    table.SetSelectionModel(model)
+    const columns = table.Columns()
+    columns.AddCssClass("monitor-proc-view")
+    const name = sit.NewColumnViewColumn(.Some("Process"), .Some(nameFactory().AsListItemFactory()))
+    name.SetExpand(true)
+    columns.AppendColumn(name)
+    columns.AppendColumn(valueColumn("PID", 62, fn(row rowSubject) sit.Label {
+        const label = sit.NewLabel(match row {
+            Process(info): small(info.pid)
+            _: "-"
+        })
+        label.SetHalign(.End)
+        label.AddCssClass("monospace")
+        label.AddCssClass("dim-label")
+        label
+    }))
+    columns.AppendColumn(valueColumn("CPU %", 66, fn(row rowSubject) sit.Label {
+        const share = match row {
+            Group(group): group.cpu
+            Process(info): info.cpu
+            Nothing: 0.0
+        }
+        const label = sit.NewLabel(i18n.FormatFixed(share, 1) + "%")
+        label.SetHalign(.End)
+        markLoad(label, share)
+        label
+    }))
+    columns.AppendColumn(valueColumn("Memory", 84, fn(row rowSubject) sit.Label {
+        const label = sit.NewLabel(formatKb(match row {
+            Group(group): group.memory
+            Process(info): info.memory
+            Nothing: 0
+        }))
+        label.SetHalign(.End)
+        label
+    }))
+    columns.AppendColumn(valueColumn(tr("GPU"), 62, fn(row rowSubject) sit.Label { graphicsCell(row) }))
+    columns.AppendColumn(valueColumn(tr("Network"), 86, fn(row rowSubject) sit.Label { networkCell(row) }))
+    columns.AppendColumn(valueColumn("User", 80, fn(row rowSubject) sit.Label {
+        const label = sit.NewLabel(match row {
+            Process(info): text.Copy(info.user)
+            _: ""
+        })
+        label.SetHalign(.Start)
+        label.AddCssClass("dim-label")
+        label
+    }))
+    var shown Option<sinty.DataListView> = .Some(table)
+    processes.Edit(fn(&held processState) void capture(store, model, &shown) {
+        held.store = .Some(store)
+        held.chosen = .Some(model)
+        held.table = replace shown with .None
+    })
+    table.Root.AsWidget()
+}
+
+fn markLoad(label sit.Label, share f64) void {
+    if share > 50.0 {
+        label.AddCssClass("monitor-high")
+        return
+    }
+    if share > 20.0 { label.AddCssClass("monitor-med") }
+}
+
+fn graphicsCell(row rowSubject) sit.Label {
+    var share = 0.0
+    var memory i64 = 0
+    match row {
+        Group(group): {
+            share = group.gpu
+            memory = group.gpuMemory
+        }
+        Process(info): {
+            share = info.gpu
+            memory = info.gpuMemory
+        }
+        Nothing: {}
+    }
+    const label = sit.NewLabel(if share > 0.0 || memory > 0 { i18n.FormatFixed(share, 1) + "%" } else { "" })
+    label.SetHalign(.End)
+    if memory > 0 { label.SetTooltipText(i18n.Fill1(tr("GPU memory %s"), formatBytes(memory))) }
+    markLoad(label, share)
+    label
+}
+
+fn networkCell(row rowSubject) sit.Label {
+    var received = 0.0
+    var sent = 0.0
+    match row {
+        Group(group): {
+            received = group.received
+            sent = group.sent
+        }
+        Process(info): {
+            received = info.received
+            sent = info.sent
+        }
+        Nothing: {}
+    }
+    const label = sit.NewLabel(formatRate(received + sent))
+    label.SetHalign(.End)
+    if received + sent >= 1.0 { label.SetTooltipText(i18n.Fill2(tr("Received %s, sent %s"), rateOrZero(received), rateOrZero(sent))) }
+    label
+}
+
+fn rateOrZero(value f64) String {
+    const shown = formatRate(value)
+    if shown == "" return "0"
+    shown
+}
+
+fn valueColumn(title String, width i32, $make fn(rowSubject) sit.Label) sit.ColumnViewColumn {
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnBind(fn(item sit.ListItem) void capture($make) { item.SetChild(make(subjectAt(item.GetPosition()))) })
+    discard factory.OnUnbind(fn(item sit.ListItem) void { item.UnsetChild() })
+    const column = sit.NewColumnViewColumn(.Some(text.Copy(title)), .Some(factory.AsListItemFactory()))
+    column.SetFixedWidth(width)
+    column.SetExpand(width > 100)
+    column
+}
+
+/// The widgets of the first column, found again from the row they sit in.
+struct nameCell {
+    expander sit.Image
+    icon sit.Image
+    label sit.Label
+    badge sit.Label
+}
+
+fn nameCellOf(item sit.ListItem) Option<nameCell> {
+    const child = item.GetChild() else { return .None }
+    const first = child.GetFirstChild() else { return .None }
+    const second = first.GetNextSibling() else { return .None }
+    const third = second.GetNextSibling() else { return .None }
+    const fourth = third.GetNextSibling() else { return .None }
+    const expander = first.AsImage() else { return .None }
+    const icon = second.AsImage() else { return .None }
+    const label = third.AsLabel() else { return .None }
+    const badge = fourth.AsLabel() else { return .None }
+    .Some(nameCell { expander = expander icon = icon label = label badge = badge })
+}
+
+fn nameFactory() sit.SignalListItemFactory {
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(item sit.ListItem) void { item.SetChild(newNameRow(item)) })
+    discard factory.OnBind(fn(item sit.ListItem) void {
+        const cell = nameCellOf(item) else { return }
+        match subjectAt(item.GetPosition()) {
+            Group(group): {
+                cell.icon.SetFromIconName(group.icon)
+                cell.label.SetLabel(group.name)
+                cell.badge.SetLabel(small(group.count()))
+                cell.expander.SetFromIconName(if group.expanded { "go-down-symbolic" } else { "go-next-symbolic" })
+                cell.expander.SetVisible(true)
+                cell.badge.SetVisible(true)
+            }
+            Process(info): {
+                cell.icon.SetFromIconName(info.icon)
+                cell.label.SetLabel(info.name)
+                cell.badge.SetLabel("")
+                cell.badge.SetVisible(false)
+                cell.expander.SetVisible(info.groupKey != "")
+                cell.expander.SetFromIconName("")
+            }
+            Nothing: {}
+        }
+    })
+    factory
+}
+
+fn newNameRow(item sit.ListItem) sit.Box {
+    const row = sit.NewBox(.Horizontal, 8)
+    const icon = sit.NewImageFromIconName(genericIcon())
+    icon.SetPixelSize(16)
+    const expander = sinty.NewGroupExpanderImage()
+    const label = sit.NewLabel("")
+    label.SetHalign(.Start)
+    label.SetHexpand(true)
+    label.SetEllipsize(.End)
+    label.SetWidthChars(8)
+    label.SetXalign(0.0)
+    const badge = sit.NewLabel("")
+    badge.AddCssClass("dim-label")
+    badge.AddCssClass("caption")
+    row.Append(expander)
+    row.Append(icon)
+    row.Append(label)
+    row.Append(badge)
+    const second = sit.NewGestureClick()
+    second.SetButton(3)
+    discard second.OnPressed(fn(count i32, x f64, y f64) void capture(row, item) {
+        discard count
+        match subjectAt(item.GetPosition()) {
+            Process(info): showProcessMenu(row, info, x, y)
+            Group(group): showGroupMenu(row, group, x, y)
+            Nothing: {}
+        }
+    })
+    row.AddController(second)
+    const first = sit.NewGestureClick()
+    discard first.OnPressed(fn(count i32, x f64, y f64) void capture(item) {
+        discard count
+        discard x
+        discard y
+        match subjectAt(item.GetPosition()) {
+            Group(group): {
+                processes.Edit(fn(&held processState) void capture(group) { held.list.toggleGroup(group.name) })
+                showRows()
+            }
+            _: {}
+        }
+    })
+    row.AddController(first)
+    row
+}
+
+/// Opens a menu on a row; the list waits for it to close before it changes.
+fn openMenu(row sit.Box, x f64, y f64) sinty.ContextMenu {
+    const menu = sinty.NewContextMenu(row)
+    menu.PointAt(smallOf(wholeOf(x)), smallOf(wholeOf(y)))
+    processes.Edit(fn(&held processState) void { held.menuOpen = true })
+    discard menu.Popover.OnClosed(fn() void {
+        const again = processes.Edit(fn(&held processState) bool {
+            held.menuOpen = false
+            const wanted = held.pendingRefresh
+            held.pendingRefresh = false
+            wanted
+        })
+        if again { refreshProcesses() }
+    })
+    menu
+}
+
+fn copyToClipboard(value String) void {
+    const shown = currentWindow() else { return }
+    shown.window.Window.GetClipboard().SetText(value)
+}
+
+fn endDetail() String { "Sends SIGTERM - the process can clean up before exiting." }
+
+fn killDetail() String { "Sends SIGKILL - the process is immediately terminated." }
+
+fn showProcessMenu(row sit.Box, info processInfo, x f64, y f64) void {
+    const menu = openMenu(row, x, y)
+    const ending = info.Clone()
+    menu.AddItem("End Process", "process-stop-symbolic", fn() void capture($ending) {
+        confirmSignal(ending, signalTerminate(), "End", endDetail())
+    })
+    const killed = info.Clone()
+    menu.AddItem("Force Kill", "edit-delete-symbolic", fn() void capture($killed) {
+        confirmSignal(killed, signalKill(), "Force Kill", killDetail())
+    })
+    menu.AddSeparator()
+    const pid = info.pid
+    menu.AddItem("Suspend", "media-playback-pause-symbolic", fn() void capture(pid) {
+        discard sendSignal(pid, signalStop())
+        askRefresh()
+    })
+    menu.AddItem("Resume", "media-playback-start-symbolic", fn() void capture(pid) {
+        discard sendSignal(pid, signalContinue())
+        askRefresh()
+    })
+    match appScopeOf(pid) {
+        Some(scope): {
+            const paused = scopePaused(scope)
+            const leaf = baseName(scope)
+            const id = texts.Slice(leaf, 4, text.ByteLen(leaf) - 6)
+            const label = if paused { tr("Resume App") } else { tr("Pause App") }
+            const icon = if paused { "media-playback-start-symbolic" } else { "media-playback-pause-symbolic" }
+            menu.AddItem(label, icon, fn() void capture($id, paused) { setAppPaused(id, !paused) })
+        }
+        None: {}
+    }
+    menu.AddSeparator()
+    const described = info.Clone()
+    menu.AddItem("Properties", "document-properties-symbolic", fn() void capture($described) { showProperties(described) })
+    const mapped = info.Clone()
+    menu.AddItem("Memory Maps", "emblem-system-symbolic", fn() void capture($mapped) { showMemoryMaps(mapped) })
+    const opened = info.Clone()
+    menu.AddItem("Open Files", "folder-open-symbolic", fn() void capture($opened) { showOpenFiles(opened) })
+    menu.AddSeparator()
+    const name = text.Copy(info.name)
+    menu.AddItem("Copy Name", "edit-copy-symbolic", fn() void capture($name) { copyToClipboard(name) })
+    menu.AddItem("Copy PID", "edit-copy-symbolic", fn() void capture(pid) { copyToClipboard(small(pid)) })
+    menu.Popup()
+}
+
+fn showGroupMenu(row sit.Box, group processGroup, x f64, y f64) void {
+    const count = small(group.count())
+    if group.count() == 0 return
+    const menu = openMenu(row, x, y)
+    const ending = col.CloneVec(group.processes)
+    const endText = "Sends SIGTERM to " + count + " processes in group \"" + group.name + "\"."
+    menu.AddItem("End " + count + " Processes", "process-stop-symbolic", fn() void capture($ending, $endText) {
+        confirmSignals(ending, signalTerminate(), "End", endText)
+    })
+    const killed = col.CloneVec(group.processes)
+    const killText = "Sends SIGKILL to " + count + " processes in group \"" + group.name + "\"."
+    menu.AddItem("Force Kill " + count + " Processes", "edit-delete-symbolic", fn() void capture($killed, $killText) {
+        confirmSignals(killed, signalKill(), "Force Kill", killText)
+    })
+    menu.AddSeparator()
+    const stopped = col.CloneVec(group.processes)
+    menu.AddItem("Suspend All", "media-playback-pause-symbolic", fn() void capture($stopped) {
+        signalAll(stopped, signalStop())
+        askRefresh()
+    })
+    const resumed = col.CloneVec(group.processes)
+    menu.AddItem("Resume All", "media-playback-start-symbolic", fn() void capture($resumed) {
+        signalAll(resumed, signalContinue())
+        askRefresh()
+    })
+    menu.AddSeparator()
+    const name = text.Copy(group.name)
+    menu.AddItem("Copy Group Name", "edit-copy-symbolic", fn() void capture($name) { copyToClipboard(name) })
+    menu.Popup()
+}
+
+/// Asks the shell to freeze or thaw an app.
+fn setAppPaused(id String, paused bool) void {
+    const bus = sinty.SessionBus() else { return }
+    const name = text.Copy(id)
+    bus.Call("dev.sinty.desktop", "/dev/sinty/Shell/AppPause", "dev.sinty.Shell.AppPause", if paused { "Pause" } else { "Resume" },
+        sinty.VariantTuple1(sinty.VariantText(id)), 25000,
+        fn(reply Option<sinty.Variant>, problem String) void capture($name) {
+            if reply.IsNone() { sit.Warning("", "monitor: cannot change the pause state of " + name + ": " + problem) }
+            askRefresh()
+        })
+}

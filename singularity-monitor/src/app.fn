@@ -1,0 +1,288 @@
+package main
+
+import sinty
+import sit
+import std.text
+import texts
+
+struct monitorState {
+    host Option<sinty.AppHost>
+    window Option<monitorWindow>
+    resources Option<sit.WidgetRef>
+    processes Option<sit.WidgetRef>
+    resourceTimer u32
+    processTimer u32
+}
+
+@threadlocal
+var monitor monitorState = monitorState {
+    host = .None window = .None resources = .None processes = .None resourceTimer = 0 processTimer = 0
+}
+
+fn monitorId() String { "dev.sinty.monitor" }
+
+fn keepHost(host sinty.AppHost) void {
+    const kept = sinty.AppHost { Application = sinty.ApplicationHandle(host.Application) }
+    monitor.Edit(fn(&held monitorState) void capture($kept) { held.host = .Some(kept) })
+}
+
+fn monitorHost() sinty.AppHost {
+    const host = monitor.With(fn(held monitorState) Option<sinty.AppHost> {
+        match held.host {
+            Some(found): .Some(sinty.AppHost { Application = sinty.ApplicationHandle(found.Application) })
+            None: .None
+        }
+    }) else { panic("System Monitor is not running") }
+    host
+}
+
+fn currentWindow() Option<monitorWindow> { monitor.With(fn(held monitorState) Option<monitorWindow> { held.window }) }
+
+fn stopTimers() void {
+    var first u32 = 0
+    var second u32 = 0
+    monitor.Edit(fn(&held monitorState) void capture(&first, &second) {
+        first = held.resourceTimer
+        second = held.processTimer
+        held.resourceTimer = 0
+        held.processTimer = 0
+    })
+    if first != 0 { discard sit.RemoveSource(first) }
+    if second != 0 { discard sit.RemoveSource(second) }
+}
+
+fn startTimers() void {
+    if monitor.With(fn(held monitorState) bool { held.resourceTimer != 0 }) return
+    const first = sit.AddTimeout(sit.PriorityDefault(), 1500, fn() bool {
+        updateResources()
+        true
+    })
+    const second = sit.AddTimeoutSeconds(sit.PriorityDefault(), refreshSeconds(), fn() bool {
+        if !menuShown() { refreshProcesses() }
+        true
+    })
+    monitor.Edit(fn(&held monitorState) void capture(first, second) {
+        held.resourceTimer = first
+        held.processTimer = second
+    })
+}
+
+/// Builds the window around the panels, which live as long as the app.
+fn adoptWindow(sensors bool) monitorWindow {
+    const kept = monitor.With(fn(held monitorState) Option<sit.WidgetRef> { held.resources })
+    const fresh = kept.IsNone()
+    if fresh {
+        setupStyles()
+        const left = buildResources()
+        const right = buildProcesses()
+        sinty.MarkMigrationLive(left)
+        monitor.Edit(fn(&held monitorState) void capture(left, right) {
+            held.resources = .Some(left)
+            held.processes = .Some(right)
+        })
+    }
+    const left = monitor.With(fn(held monitorState) Option<sit.WidgetRef> { held.resources }) else { panic("no resources") }
+    const right = monitor.With(fn(held monitorState) Option<sit.WidgetRef> { held.processes }) else { panic("no processes") }
+    const made = newMonitorWindow(monitorHost(), left, right)
+    monitor.Edit(fn(&held monitorState) void capture(made) { held.window = .Some(made) })
+    if sensors { startSensors() }
+    startTimers()
+    if fresh {
+        updateResources()
+        refreshProcesses()
+    }
+    discard made.window.Window.OnCloseRequest(fn() bool capture(made) {
+        const shown = currentWindow() else { return false }
+        if !sameWidget(shown.window.Window.Id(), made.window.Window.Id()) return false
+        stopTimers()
+        stopSensors()
+        made.release()
+        monitor.Edit(fn(&held monitorState) void { held.window = .None })
+        false
+    })
+    made
+}
+
+fn showWindow(sensors bool) monitorWindow {
+    match currentWindow() {
+        Some(found): {
+            found.window.Window.Present()
+            return found
+        }
+        None: {}
+    }
+    const made = adoptWindow(sensors)
+    made.window.Window.Present()
+    made
+}
+
+fn showSearch(query String) void { showWindow(true).openSearch(query) }
+
+/// Asks to end a process once the window is active.
+fn endWhenShown(shown monitorWindow, info processInfo) void {
+    const native = shown.window.Window
+    if native.IsActive() {
+        confirmSignal(info, signalTerminate(), "End", endDetail())
+        return
+    }
+    const target = info.Clone()
+    var asked = false
+    discard native.OnNotify("is-active", fn() void capture(native, $target, var asked) {
+        if asked || !native.IsActive() return
+        asked = true
+        confirmSignal(target, signalTerminate(), "End", endDetail())
+    })
+}
+
+/// Shows a process in the list, and asks to end it when asked to.
+fn showProcess(pid i32, end bool) void {
+    const shown = showWindow(true)
+    shown.search.SetText(small(pid))
+    searchProcesses(small(pid))
+    match revealProcess(pid) {
+        Some(info): {
+            if end { endWhenShown(shown, info) }
+            return
+        }
+        None: {}
+    }
+    var tries = 0
+    discard sit.AddTimeout(sit.PriorityDefault(), 100, fn() bool capture(shown, pid, end, var tries) {
+        tries += 1
+        const info = revealProcess(pid) else { return tries < 50 }
+        if end { endWhenShown(shown, info) }
+        false
+    })
+}
+
+fn monitorMenu() sit.Menu {
+    const file = sinty.MenuOf([sinty.NewMenuLine(tr("Close Window"), "win.close"), sinty.NewMenuLine(tr("Quit"), "app.quit")])
+    const edit_ = sit.NewMenu()
+    edit_.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Copy Name"), "win.copy-name"),
+        sinty.NewMenuLine(tr("Copy PID"), "win.copy-pid")
+    ]))
+    edit_.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(tr("Find"), "win.find")]))
+    edit_.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(tr("Settings"), "app.settings")]))
+    const process = sit.NewMenu()
+    process.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("End Process…"), "win.end-process"),
+        sinty.NewMenuLine(tr("Force Kill…"), "win.kill-process")
+    ]))
+    process.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Suspend"), "win.suspend-process"),
+        sinty.NewMenuLine(tr("Resume"), "win.resume-process")
+    ]))
+    process.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Properties…"), "win.process-properties"),
+        sinty.NewMenuLine(tr("Memory Maps…"), "win.process-maps"),
+        sinty.NewMenuLine(tr("Open Files…"), "win.process-files")
+    ]))
+    const menu = sit.NewMenu()
+    menu.AppendSubmenu(.Some(tr("File")), file)
+    menu.AppendSubmenu(.Some(tr("Edit")), edit_)
+    menu.AppendSubmenu(.Some(tr("View")), sinty.MenuOf([sinty.NewMenuLine(tr("Show Sidebar"), "win.sidebar")]))
+    menu.AppendSubmenu(.Some(tr("Process")), process)
+    menu
+}
+
+struct monitorApp implements sinty.AppState<monitorApp> {
+    held bool
+
+    fn Startup(&self, host sinty.AppHost) void {
+        installIntents(host)
+        host.Application.SetMenubar(monitorMenu())
+        const native = host.Application.Native
+        native.SetAccelsForAction("app.settings", ["<Control>comma"])
+        native.SetAccelsForAction("win.close", ["<Control>w"])
+        native.SetAccelsForAction("win.find", ["<Control>f"])
+        native.SetAccelsForAction("win.sidebar", ["F9"])
+        native.SetAccelsForAction("win.end-process", ["<Control>e"])
+        native.SetAccelsForAction("win.kill-process", ["<Control>k"])
+        native.SetAccelsForAction("win.process-properties", ["<Alt>Return"])
+        discard host.AddCommand("settings", fn() void {
+            if !sinty.OpenAppSettings(monitorId()) { sit.Warning("", "Failed to open settings") }
+        })
+        discard host.AddCommand("quit", fn() void { sinty.QuitApplication() })
+    }
+
+    fn HasSearch(self) bool { true }
+
+    fn Search(&self, call sinty.SearchCall) void { answerSearch(call) }
+
+    fn Shutdown(&self) void { stopSensors() }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<monitorApp> {
+        if sinty.IsServiceRequest(request) return sinty.ServicePlan<monitorApp>("monitor-1")
+        var plan = sinty.SingleTaskPlan<monitorApp>("monitor-1", "window", .Shell,
+            fn(&state monitorApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+                context.SetWindow(.Some(showWindow(false).window.Window))
+                .Ok
+            })
+        var sensors = sinty.StepsTask<monitorApp>("sensors", .Deferred,
+            fn(&state monitorApp, context sinty.StartupContext) Result<bool, sinty.StartupError> {
+                discard context
+                startSensors()
+                .Ok(false)
+            })
+        sensors.DependsOn("window")
+        sensors.Recoverable("sensors")
+        plan.Add($sensors)
+        plan
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void { discard showWindow(true) }
+
+    fn SaveModel(&self) sinty.Variant {
+        var empty = sinty.NewVariantBuilder("a{sv}")
+        empty.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard model
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        const shown = currentWindow() else { return "" }
+        if sameWidget(shown.window.Window.Id(), window.Id()) return "monitor"
+        ""
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        discard window
+        var kept = sinty.NewVariantBuilder("a{sv}")
+        match currentWindow() {
+            Some(shown): kept.AddEntry("query", sinty.VariantText(shown.search.Text()))
+            None: {}
+        }
+        var pid = -1
+        selectedProcesses().Visit(0, fn(info processInfo) void capture(&pid) { pid = info.pid })
+        kept.AddEntry("pid", sinty.VariantInt32(pid))
+        kept.AddEntry("boot", sinty.VariantText(bootId()))
+        kept.End()
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind != "monitor" return .None
+        match currentWindow() {
+            Some(found): {
+                found.release()
+                found.window.Window.Destroy()
+            }
+            None: {}
+        }
+        const made = adoptWindow(true)
+        const query = data.LookupText("query", "")
+        made.search.SetText(query)
+        if !text.Equal(shownSearch(), texts.Lower(texts.Trim(query))) { searchProcesses(query) }
+        const saved = data.Lookup("pid") else { return .Some(made.window.Window) }
+        const boot = data.LookupText("boot", "")
+        if saved.Is("i") && boot != "" && boot == bootId() { selectProcess(saved.Int32()) }
+        .Some(made.window.Window)
+    }
+}
+
+fn sameWidget(first sit.WidgetId, second sit.WidgetId) bool {
+    first.Slot == second.Slot && first.Generation == second.Generation
+}

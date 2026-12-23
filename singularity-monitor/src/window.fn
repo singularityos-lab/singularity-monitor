@@ -1,0 +1,165 @@
+package main
+
+import sinty
+import sit
+import texts
+
+struct monitorWindow {
+    window sinty.AppWindow
+    search sinty.SearchBubble
+    side sit.ScrolledWindow
+    host sit.Box
+
+    fn openSearch(self, initial String) void {
+        self.search.SetText(initial)
+        const entry = self.search.Entry()
+        discard entry.GrabFocus()
+        entry.SetPosition(-1)
+    }
+
+    fn closeSearch(self) void {
+        self.search.SetText("")
+        searchProcesses("")
+    }
+
+    /// Takes the panels out, so that another window can show them with their history.
+    fn release(self) void {
+        self.side.UnsetChild()
+        while true {
+            const child = self.host.GetFirstChild() else { break }
+            self.host.Remove(child)
+        }
+    }
+
+    fn updateActions(self) void {
+        const count = selectedProcesses().Len()
+        for name in ["copy-name", "copy-pid", "end-process", "kill-process", "suspend-process", "resume-process"] {
+            self.window.EnableCommand(name, count > 0)
+        }
+        for name in ["process-properties", "process-maps", "process-files"] { self.window.EnableCommand(name, count == 1) }
+    }
+}
+
+fn newMonitorWindow(host sinty.AppHost, resources sit.WidgetRef, processes sit.WidgetRef) monitorWindow {
+    const window = host.NewWindow(tr("System Monitor"), 1100, 640)
+    const search = window.AddBubbleSearch(tr("Filter processes…"), fn(value String) void { searchProcesses(value) })
+    const side = sit.NewScrolledWindow()
+    side.SetVexpand(true)
+    side.SetPolicy(.Never, .Automatic)
+    side.SetHexpand(false)
+    side.SetPropagateNaturalWidth(false)
+    side.SetChild(resources)
+    window.SetSidebar(side)
+    window.SetSidebarWidth(320)
+    window.SetSidebarVisible(true)
+    const right = sit.NewBox(.Vertical, 0)
+    right.SetHexpand(true)
+    right.SetVexpand(true)
+    right.Append(processes)
+    const main = sit.NewBox(.Horizontal, 0)
+    main.SetHexpand(true)
+    main.SetVexpand(true)
+    main.Append(right)
+    window.SetContent(main)
+    const made = monitorWindow { window = window search = search side = side host = right }
+    const escape = sit.NewEventControllerKey()
+    discard escape.OnKeyPressed(fn(key u32, code u32, state u32) bool capture(made) {
+        discard code
+        discard state
+        if key != sit.KeyEscape() return false
+        made.closeSearch()
+        true
+    })
+    search.Entry().AddController(escape)
+    const typed = sit.NewEventControllerKey()
+    discard typed.OnKeyPressed(fn(key u32, code u32, state u32) bool capture(made) {
+        discard code
+        if (state & sit.ModifierTypeControlMask()) != 0 && key == 97 {
+            discard selection().SelectAll()
+            return true
+        }
+        if made.search.Root.GetVisible() return false
+        const letter = sit.KeyvalToUnicode(key)
+        if letter < 32 || letter == 127 return false
+        made.openSearch(texts.FromCode(u64.From(letter)))
+        true
+    })
+    window.Window.AddController(typed)
+    installCommands(made)
+    made
+}
+
+fn copySelected(number bool) void {
+    const list = selectedProcesses()
+    if list.Len() == 0 return
+    list.Visit(0, fn(info processInfo) void capture(number) {
+        copyToClipboard(if number { small(info.pid) } else { info.name + "" })
+    })
+}
+
+fn signalSelected(sent i32) void {
+    const list = selectedProcesses()
+    if list.Len() == 0 return
+    signalAll(list, sent)
+    refreshProcesses()
+}
+
+/// Asks before it ends the chosen processes.
+fn endSelected(force bool) void {
+    const list = selectedProcesses()
+    const count = list.Len()
+    if count == 0 return
+    const sent = if force { signalKill() } else { signalTerminate() }
+    const verb = if force { "Force Kill" } else { "End" }
+    if count > 1 {
+        const start = if force { "Sends SIGKILL to " } else { "Sends SIGTERM to " }
+        confirmSignals(list, sent, verb, start + small(count) + " processes.")
+        return
+    }
+    list.Visit(0, fn(info processInfo) void capture(sent, verb, force) {
+        confirmSignal(info, sent, verb, if force { killDetail() } else { endDetail() })
+    })
+}
+
+fn withChosen($work fn(processInfo) void) void {
+    const list = selectedProcesses()
+    if list.Len() != 1 return
+    list.Visit(0, fn(info processInfo) void capture($work) { work(info) })
+}
+
+fn installCommands(shown monitorWindow) void {
+    const window = shown.window
+    window.AddCommand("close", fn() void capture(window) { window.Window.Close() })
+    window.AddCommand("find", fn() void capture(shown) { shown.search.GrabFocusEntry() })
+    window.AddToggleCommand("sidebar", window.SidebarVisible(), fn(on bool) void capture(window) {
+        const shown = !window.SidebarVisible()
+        window.SetSidebarVisible(shown)
+        if shown != on { window.SetToggle("sidebar", shown) }
+    })
+    window.AddCommand("copy-name", fn() void { copySelected(false) })
+    window.AddCommand("copy-pid", fn() void { copySelected(true) })
+    window.AddCommand("end-process", fn() void { endSelected(false) })
+    window.AddCommand("kill-process", fn() void { endSelected(true) })
+    window.AddCommand("suspend-process", fn() void { signalSelected(signalStop()) })
+    window.AddCommand("resume-process", fn() void { signalSelected(signalContinue()) })
+    window.AddCommand("process-properties", fn() void { withChosen(fn(info processInfo) void { showProperties(info) }) })
+    window.AddCommand("process-maps", fn() void { withChosen(fn(info processInfo) void { showMemoryMaps(info) }) })
+    window.AddCommand("process-files", fn() void { withChosen(fn(info processInfo) void { showOpenFiles(info) }) })
+    const model = selection()
+    const chosen = model.OnSelectionChanged(fn(position u32, count u32) void capture(shown) {
+        discard position
+        discard count
+        shown.updateActions()
+    })
+    const changed = model.OnItemsChanged(fn(position u32, removed u32, added u32) void capture(shown) {
+        discard position
+        discard removed
+        discard added
+        shown.updateActions()
+    })
+    discard window.Window.OnDestroy(fn() void capture(chosen, changed) {
+        chosen.Cancel()
+        changed.Cancel()
+    })
+    shown.updateActions()
+}

@@ -1,0 +1,73 @@
+package main
+
+import sit
+
+fn setupStyles() void {
+    const display = sit.DisplayGetDefault() else { return }
+    const provider = sit.NewCssProvider()
+    provider.LoadFromString(monitorCss())
+    sit.StyleContextAddProviderForDisplay(display, provider, sit.StyleProviderPriorityApplication())
+}
+
+fn monitorCss() String {
+    "/* System Monitor */\n" +
+    "\n" +
+    ".monitor-card {\n" +
+    "    background-color: @card_bg;\n" +
+    "    border-radius: 14px;\n" +
+    "    border: 1px solid alpha(@text_color, 0.07);\n" +
+    "    min-height: 160px;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-card-title {\n" +
+    "    font-size: 12px;\n" +
+    "    font-weight: 600;\n" +
+    "    opacity: 0.6;\n" +
+    "    text-transform: uppercase;\n" +
+    "    letter-spacing: 0.5px;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-card-value {\n" +
+    "    font-size: 18px;\n" +
+    "    font-weight: 700;\n" +
+    "    font-variant-numeric: tabular-nums;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-card-sub {\n" +
+    "    font-size: 11px;\n" +
+    "    opacity: 0.5;\n" +
+    "    font-variant-numeric: tabular-nums;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-chart-wrap {\n" +
+    "    background: transparent;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-proc-view,\n" +
+    ".monitor-proc-view listview,\n" +
+    ".monitor-proc-view > listview {\n" +
+    "    background-color: transparent;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-proc-view row {\n" +
+    "    padding: 4px 8px;\n" +
+    "    background-color: transparent;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-high {\n" +
+    "    color: @error_color;\n" +
+    "    font-weight: 700;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-med {\n" +
+    "    color: @warning_color;\n" +
+    "    font-weight: 600;\n" +
+    "}\n" +
+    "\n" +
+    ".monitor-vsep {\n" +
+    "    min-width: 1px;\n" +
+    "    background-color: alpha(@text_color, 0.07);\n" +
+    "    margin-top: 0;\n" +
+    "    margin-bottom: 0;\n" +
+    "}\n"
+}

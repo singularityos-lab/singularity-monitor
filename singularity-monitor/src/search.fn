@@ -1,0 +1,153 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.numeric as numeric
+import sit
+import std.text
+import texts
+
+@threadlocal
+var foundProcesses col.Map<processInfo> = col.NewMap<processInfo>()
+
+fn sampleWait() u32 { 400 }
+
+/// Reads what to look for, when the search starts with the word process.
+fn processQuery(terms texts.List) Option<String> {
+    if terms.Len() < 2 return .None
+    const first = texts.Lower(terms.At(0))
+    if first != "process" && first != texts.Lower(tr("process")) return .None
+    var rest = texts.NewList()
+    var index = 1
+    while index < terms.Len() {
+        rest.Append(terms.At(index))
+        index += 1
+    }
+    const query = texts.Lower(texts.Trim(texts.Join(rest, " ")))
+    if query == "" return .None
+    .Some(query)
+}
+
+fn matchesProcess(pid i32, query String) bool {
+    const name = sinty.TryReadTextFile(procPath(pid, "comm")) else { return false }
+    if text.Contains(texts.Lower(texts.Trim(name)), query) return true
+    const started = startedFrom(pid)
+    started != "" && text.Contains(texts.Lower(baseName(started)), query)
+}
+
+fn scanMatching(query String) col.Vec<processInfo> {
+    var found = col.NewVec<processInfo>()
+    runningProcesses().Each(fn(index i32, pid i32) void capture(&found, query) {
+        discard index
+        if !text.Equal(small(pid), query) && !matchesProcess(pid, query) return
+        match readProcess(pid) {
+            Some(info): found.Push($info)
+            None: {}
+        }
+    })
+    found
+}
+
+fn answerSearch(call sinty.SearchCall) void {
+    if call.Method == "GetInitialResultSet" || call.Method == "GetSubsearchResultSet" {
+        findResults(call)
+        return
+    }
+    if call.Method == "GetResultMetas" {
+        describeResults(call)
+        return
+    }
+    if call.Method == "ActivateResult" { showProcess(numeric.ParseInt(call.Id), false) }
+    if call.Method == "ActivateAction" && call.Action == "end" { showProcess(numeric.ParseInt(call.Id), true) }
+    if call.Method == "LaunchSearch" {
+        showSearch(match processQuery(call.Terms) {
+            Some(query): query
+            None: texts.Join(call.Terms, " ")
+        })
+    }
+    sinty.ReplySearchDone(call)
+}
+
+fn ticksOf(info processInfo) i64 { info.userTicks + info.systemTicks }
+
+fn findResults(call sinty.SearchCall) void {
+    const query = processQuery(call.Terms) else {
+        sinty.ReplySearchResults(call, texts.NewList())
+        return
+    }
+    const first = scanMatching(query)
+    if first.Len() == 0 {
+        sinty.ReplySearchResults(call, texts.NewList())
+        return
+    }
+    const kept = sinty.KeepSearchCall(call)
+    discard sit.AddTimeout(sit.PriorityDefault(), sampleWait(), fn() bool capture($kept, $query, $first) {
+        sinty.ReplySearchResults(kept, busiest(first, scanMatching(query)))
+        false
+    })
+}
+
+/// Keeps the five busiest processes, by what they did between two readings.
+fn busiest(first col.Vec<processInfo>, second col.Vec<processInfo>) texts.List {
+    const scale = realOf(clockRate()) * realOf(i64.From(sampleWait())) / 1000.0 * realOf(i64.From(countCores()))
+    var before = col.NewMap<i64>()
+    first.Each(fn(index i32, info processInfo) void capture(&before) {
+        discard index
+        before.Set(small(info.pid), ticksOf(info))
+    })
+    var list = col.NewVec<processInfo>()
+    second.Each(fn(index i32, info processInfo) void capture(&list, before, scale) {
+        discard index
+        var entry = info.Clone()
+        const now = ticksOf(entry)
+        discard before.Visit(small(entry.pid), fn(earlier i64) void capture(&entry, now, scale) {
+            const share = realOf(now - earlier) / scale * 100.0
+            entry.cpu = if share < 0.0 { 0.0 } else { if share > 100.0 { 100.0 } else { share } }
+        })
+        list.Push($entry)
+    })
+    list.Sort(fn(left processInfo, right processInfo) i32 {
+        if left.cpu < right.cpu return 1
+        if left.cpu > right.cpu return -1
+        if left.memory < right.memory return 1
+        if left.memory > right.memory return -1
+        0
+    })
+    var ids = texts.NewList()
+    var found = col.NewMap<processInfo>()
+    list.Each(fn(index i32, info processInfo) void capture(&ids, &found) {
+        if index >= 5 return
+        ids.Append(small(info.pid))
+        found.Set(small(info.pid), info.Clone())
+    })
+    var pending Option<col.Map<processInfo>> = .Some($found)
+    foundProcesses.Edit(fn(&held col.Map<processInfo>) void capture(&pending) {
+        match replace pending with .None {
+            Some(taken): { held = $taken }
+            None: {}
+        }
+    })
+    ids
+}
+
+fn describeResults(call sinty.SearchCall) void {
+    var metas = sinty.NewSearchMetas()
+    var index = 0
+    while index < call.Ids.Len() {
+        const id = call.Ids.At(index)
+        index += 1
+        const info = foundProcesses.With(fn(held col.Map<processInfo>) Option<processInfo> capture(id) {
+            col.Get<processInfo>(held, id)
+        }) else { continue }
+        var actions = sinty.NewSearchActions()
+        actions.Add("end", tr("End Process"), "process-stop-symbolic")
+        metas.AddWithActions(sinty.SearchMeta {
+            Id = text.Copy(id) Name = text.Copy(info.name)
+            Description = i18n.Fill3(tr("PID %d, CPU %.1f%%, Memory %s"), small(info.pid), i18n.FormatFixed(info.cpu, 1), formatKb(info.memory))
+            Icon = if text.EndsWith(info.icon, "-symbolic") { "application-x-executable" } else { text.Copy(info.icon) }
+            Score = 0.0
+        }, &actions)
+    }
+    sinty.ReplySearchMetas(call, &metas)
+}

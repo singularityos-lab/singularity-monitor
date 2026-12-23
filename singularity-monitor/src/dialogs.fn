@@ -1,0 +1,292 @@
+package main
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import std.fs
+import std.text
+import texts
+
+fn newDialog(title String, width i32, height i32, modal bool) sinty.AppDialog {
+    const dialog = sinty.NewApplicationDialog(.Some(monitorHost().Application.Native), title, width, modal)
+    match currentWindow() {
+        Some(shown): dialog.Window.SetTransientFor(shown.window.Window)
+        None: {}
+    }
+    dialog.Window.SetDefaultSize(width, height)
+    dialog
+}
+
+fn dialogBox(spacing i32, margin i32) sit.Box {
+    const box = sit.NewBox(.Vertical, spacing)
+    box.SetMarginTop(margin)
+    box.SetMarginBottom(margin)
+    box.SetMarginStart(margin)
+    box.SetMarginEnd(margin)
+    box
+}
+
+fn askToSignal(title String, detail String, verb String, $confirmed fn() void) void {
+    const dialog = newDialog(title, 360, 220, true)
+    const box = dialogBox(16, 24)
+    const label = sit.NewLabel(detail)
+    label.SetWrap(true)
+    label.SetHalign(.Start)
+    box.Append(label)
+    const buttons = sit.NewBox(.Horizontal, 8)
+    buttons.SetHalign(.End)
+    buttons.SetMarginTop(8)
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    discard cancel.OnClicked(fn() void capture(dialog) { dialog.CloseDialog() })
+    dialog.SetCancelButton(cancel)
+    buttons.Append(cancel)
+    const confirm = sit.NewButtonWithLabel(verb)
+    confirm.AddCssClass("destructive-action")
+    discard confirm.OnClicked(fn() void capture(dialog, $confirmed) {
+        confirmed()
+        dialog.CloseDialog()
+    })
+    buttons.Append(confirm)
+    box.Append(buttons)
+    dialog.Content.Append(box)
+    dialog.OpenDialog()
+}
+
+fn confirmSignals(list col.Vec<processInfo>, sent i32, verb String, detail String) void {
+    const targets = col.CloneVec(list)
+    askToSignal(i18n.Fill2(tr("%s %d processes?"), verb, small(list.Len())), detail, verb, fn() void capture($targets, sent) {
+        signalAll(targets, sent)
+        askRefresh()
+    })
+}
+
+fn confirmSignal(info processInfo, sent i32, verb String, detail String) void {
+    const pid = info.pid
+    askToSignal(i18n.Fill2(tr("%s \"%s\"?"), verb, info.name), detail + i18n.Fill1(tr("\n\nPID: %d"), small(pid)), verb,
+        fn() void capture(pid, sent) {
+            discard sendSignal(pid, sent)
+            refreshProcesses()
+        })
+}
+
+fn propertyRow(grid sit.Grid, row i32, name String, value String) void {
+    const key = sit.NewLabel(name)
+    key.SetHalign(.End)
+    key.AddCssClass("dim-label")
+    key.AddCssClass("caption")
+    const shown = sit.NewLabel(value)
+    shown.SetHalign(.Start)
+    shown.SetSelectable(true)
+    shown.SetEllipsize(.Middle)
+    shown.SetMaxWidthChars(26)
+    grid.Attach(key, 0, row, 1, 1)
+    grid.Attach(shown, 1, row, 1, 1)
+}
+
+fn closeButton(dialog sinty.AppDialog) sit.Button {
+    const button = sit.NewButtonWithLabel(tr("Close"))
+    button.SetHalign(.End)
+    button.AddCssClass("close-button")
+    discard button.OnClicked(fn() void capture(dialog) { dialog.CloseDialog() })
+    dialog.SetCancelButton(button)
+    button
+}
+
+fn showProperties(info processInfo) void {
+    const dialog = newDialog(tr("Properties"), 400, 460, false)
+    const box = dialogBox(18, 28)
+    const icon = sit.NewImageFromIconName("application-x-executable")
+    icon.SetPixelSize(64)
+    icon.SetHalign(.Center)
+    box.Append(icon)
+    const name = sit.NewLabel(info.name)
+    name.AddCssClass("title-2")
+    name.SetHalign(.Center)
+    name.SetEllipsize(.Middle)
+    name.SetMaxWidthChars(32)
+    box.Append(name)
+    box.Append(sit.NewSeparator(.Horizontal))
+    const grid = sit.NewGrid()
+    grid.SetColumnSpacing(16)
+    grid.SetRowSpacing(10)
+    grid.SetHalign(.Fill)
+    grid.SetHexpand(true)
+    propertyRow(grid, 0, "PID:", small(info.pid))
+    propertyRow(grid, 1, "User:", info.user)
+    var row = 2
+    const wanted = texts.Split("State PPid Threads VmRSS VmSize VmPeak", 32)
+    const status = lines(sinty.ReadTextFile(procPath(info.pid, "status")))
+    var index = 0
+    while index < status.Len() {
+        const pair = texts.Cut(status.At(index), ":")
+        index += 1
+        if !pair.Found continue
+        const key = texts.Trim(pair.Before)
+        if !wanted.Contains(key) continue
+        propertyRow(grid, row, key + ":", texts.Trim(pair.After))
+        row += 1
+    }
+    const command = commandLine(info.pid)
+    if command != "" { propertyRow(grid, row, "Command:", command) }
+    box.Append(grid)
+    box.Append(closeButton(dialog))
+    dialog.Content.Append(box)
+    dialog.OpenDialog()
+}
+
+fn codeOffset(code u64, start u64) i64 {
+    match i64.From(code - start) {
+        Ok(found): found
+        Err(_): 0
+    }
+}
+
+fn hexValue(value String) i64 {
+    var total i64 = 0
+    var at u64 = 0
+    const size = text.ByteLen(value)
+    while at < size {
+        const code = texts.ByteAt(value, at)
+        at += 1
+        if code >= 48 && code <= 57 {
+            total = total * 16 + codeOffset(code, 48)
+            continue
+        }
+        if code >= 97 && code <= 102 {
+            total = total * 16 + codeOffset(code, 87)
+            continue
+        }
+        break
+    }
+    total
+}
+
+fn mapSize(size i64) String {
+    if size >= 1048576 return i18n.FormatFixed(realOf(size) / 1048576.0, 1) + " MB"
+    if size >= 1024 return number(size / 1024) + " KB"
+    number(size) + " B"
+}
+
+/// Reads a line such as start-end perms offset dev inode path.
+fn parseMapLine(line String) Option<memoryMapEntry> {
+    const parts = texts.Fields(line)
+    if parts.Len() == 0 return .None
+    const range = texts.Split(parts.At(0), 45)
+    var size = ""
+    if range.Len() == 2 {
+        const span = hexValue(range.At(1)) - hexValue(range.At(0))
+        size = mapSize(span)
+    }
+    const path = if parts.Len() > 5 { parts.At(5) } else { "" }
+    var name = if path == "" { "[anonymous]" } else { baseName(path) }
+    if text.StartsWith(path, "[") { name = text.Copy(path) }
+    .Some(memoryMapEntry { addr = range.At(0) size = size perms = if parts.Len() > 1 { parts.At(1) } else { "" } name = name })
+}
+
+/// Makes a column that shows one word of the tab separated rows of a list.
+fn wordColumn(title String, width i32, expand bool, place i32) sit.ColumnViewColumn {
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(item sit.ListItem) void {
+        const label = sit.NewLabel("")
+        label.SetHalign(.Start)
+        label.SetXalign(0.0)
+        label.SetEllipsize(.Middle)
+        item.SetChild(label)
+    })
+    discard factory.OnBind(fn(item sit.ListItem) void capture(place) {
+        const child = item.GetChild() else { return }
+        const label = child.AsLabel() else { return }
+        const row = item.GetItem() else { return }
+        match row {
+            Text(value): label.SetLabel(texts.Split(value, 9).At(place))
+            _: {}
+        }
+    })
+    const column = sit.NewColumnViewColumn(.Some(text.Copy(title)), .Some(factory.AsListItemFactory()))
+    column.SetFixedWidth(width)
+    column.SetExpand(expand)
+    column
+}
+
+fn showTable(dialog sinty.AppDialog, store sit.ListStore, columns [sit.ColumnViewColumn]) void {
+    const table = sit.NewColumnView(.Some(sit.NewNoSelection(store).AsSelectionModel()))
+    table.SetShowColumnSeparators(false)
+    table.SetShowRowSeparators(true)
+    table.SetHexpand(true)
+    table.SetVexpand(true)
+    for column in columns { table.AppendColumn(column) }
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetChild(table)
+    scroll.SetVexpand(true)
+    scroll.SetHexpand(true)
+    scroll.SetMarginBottom(8)
+    const close = closeButton(dialog)
+    close.SetMarginTop(8)
+    close.SetMarginBottom(8)
+    close.SetMarginEnd(8)
+    dialog.Content.Append(scroll)
+    dialog.Content.Append(close)
+    dialog.OpenDialog()
+}
+
+fn oneLine(value String) String { texts.Replace(value, "\t", " ") }
+
+fn showMemoryMaps(info processInfo) void {
+    const dialog = newDialog(i18n.Fill1(tr("Memory Maps - %s"), info.name), 860, 520, false)
+    const store = sit.NewListStore()
+    const list = lines(sinty.ReadTextFile(procPath(info.pid, "maps")))
+    var index = 0
+    while index < list.Len() {
+        const entry = parseMapLine(list.At(index))
+        index += 1
+        match entry {
+            Some(found): store.Append(.Text(found.addr + "\t" + found.size + "\t" + found.perms + "\t" + oneLine(found.name)))
+            None: {}
+        }
+    }
+    showTable(dialog, store, [
+        wordColumn("Address", 130, false, 0),
+        wordColumn("Size", 80, false, 1),
+        wordColumn("Permissions", 90, false, 2),
+        wordColumn("Name / Path", 200, true, 3)
+    ])
+}
+
+fn fileKind(target String) String {
+    if text.StartsWith(target, "socket:") return "socket"
+    if text.StartsWith(target, "pipe:") return "pipe"
+    if text.StartsWith(target, "anon_inode:") return "anon"
+    if target == "" return "?"
+    "file"
+}
+
+fn openFiles(pid i32) col.Vec<openFileEntry> {
+    var found = col.NewVec<openFileEntry>()
+    const names = directoryNames(procPath(pid, "fd"))
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        const target = match fs.ReadLink(procPath(pid, "fd/" + name)) {
+            Ok(path): path
+            Err(_): ""
+        }
+        found.Push(openFileEntry { fd = name kind = fileKind(target) path = target })
+    }
+    found
+}
+
+fn showOpenFiles(info processInfo) void {
+    const dialog = newDialog(i18n.Fill1(tr("Open Files - %s"), info.name), 640, 460, false)
+    const store = sit.NewListStore()
+    openFiles(info.pid).Each(fn(index i32, entry openFileEntry) void capture(store) {
+        discard index
+        store.Append(.Text(entry.fd + "\t" + entry.kind + "\t" + oneLine(entry.path)))
+    })
+    showTable(dialog, store, [
+        wordColumn("FD", 48, false, 0),
+        wordColumn("Type", 72, false, 1),
+        wordColumn("Path", 200, true, 2)
+    ])
+}

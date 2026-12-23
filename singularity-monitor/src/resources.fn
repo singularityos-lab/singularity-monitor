@@ -1,0 +1,695 @@
+package main
+
+import reals
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.numeric as numeric
+import sinty.system as system
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// A card with a title, a value, a line of detail and one or two charts.
+struct statCard {
+    root sit.Box
+    value sit.Label
+    detail sit.Label
+    first sinty.SparkLine
+    second sinty.SparkLine
+
+    fn show(self, value String, detail String) void {
+        self.value.SetLabel(value)
+        self.detail.SetLabel(detail)
+    }
+
+    fn push(self, value f64) void { sinty.PushSpark(self.first, value) }
+
+    fn pushBoth(self, first f64, second f64) void {
+        sinty.PushSpark(self.first, first)
+        sinty.PushSpark(self.second, second)
+    }
+}
+
+/// The times of a processor at one reading.
+struct cpuTimes {
+    total i64
+    idle i64
+}
+
+/// The cold tier of the memory tiering service.
+struct memoryTier {
+    present bool
+    path String
+    capacity i64
+    mode String
+
+    fn copy(self) memoryTier {
+        memoryTier { present = self.present path = text.Copy(self.path) capacity = self.capacity mode = text.Copy(self.mode) }
+    }
+}
+
+/// The counters kept between two readings.
+struct resourceState {
+    cpu cpuTimes
+    cores col.Vec<cpuTimes>
+    bars col.Vec<sit.WidgetRef>
+    diskRead i64
+    diskWritten i64
+    received i64
+    sent i64
+    tier memoryTier
+    compute bool
+    lastCpu f64
+    lastMemory f64
+    lastGpu f64
+}
+
+/// The cards on show.
+struct resourceCards {
+    cpu statCard
+    gpu statCard
+    memory statCard
+    disk statCard
+    network statCard
+    schedule statCard
+    tiering statCard
+    compute statCard
+}
+
+@threadlocal
+var resources resourceState = resourceState {
+    cpu = cpuTimes { total = 0 idle = 0 } cores = col.NewVec<cpuTimes>() bars = col.NewVec<sit.WidgetRef>()
+    diskRead = 0 diskWritten = 0 received = 0 sent = 0
+    tier = memoryTier { present = false path = "" capacity = 0 mode = "" }
+    compute = false lastCpu = 0.0 lastMemory = 0.0 lastGpu = -1.0
+}
+
+@threadlocal
+var cards Option<resourceCards> = .None
+
+fn shownCards() Option<resourceCards> { cards.With(fn(held Option<resourceCards>) Option<resourceCards> { held }) }
+
+fn computeFolder() String { "/sys/kernel/sinty_compute" }
+
+/// Marks what leaves the computer.
+fn outward() String { texts.FromCode(8593) }
+
+/// Marks what enters the computer.
+fn inward() String { texts.FromCode(8595) }
+
+fn cardHeader(title String, icon String, value sit.Label) sit.Box {
+    const header = sit.NewBox(.Horizontal, 6)
+    header.SetMarginTop(12)
+    header.SetMarginStart(14)
+    header.SetMarginEnd(14)
+    header.SetMarginBottom(4)
+    const picture = sit.NewImageFromIconName(icon)
+    picture.SetPixelSize(16)
+    picture.SetOpacity(0.7)
+    header.Append(picture)
+    const name = sit.NewLabel(title)
+    name.AddCssClass("monitor-card-title")
+    name.SetHexpand(true)
+    name.SetHalign(.Start)
+    header.Append(name)
+    value.AddCssClass("monitor-card-value")
+    header.Append(value)
+    header
+}
+
+fn cardDetail(detail sit.Label) void {
+    detail.AddCssClass("monitor-card-sub")
+    detail.SetHalign(.Start)
+    detail.SetMarginStart(14)
+    detail.SetMarginBottom(2)
+}
+
+fn chartMargins(chart sit.Widget) void {
+    chart.SetMarginTop(4)
+    chart.SetMarginBottom(8)
+    chart.SetMarginStart(14)
+    chart.SetMarginEnd(14)
+    chart.SetSizeRequest(-1, 60)
+}
+
+fn newStatCard(title String, icon String, color String, value String, detail String) statCard {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("monitor-card")
+    const amount = sit.NewLabel(value)
+    const line = sit.NewLabel(detail)
+    root.Append(cardHeader(title, icon, amount))
+    cardDetail(line)
+    root.Append(line)
+    const wrap = sit.NewBox(.Vertical, 0)
+    wrap.AddCssClass("monitor-chart-wrap")
+    wrap.SetVexpand(true)
+    const chart = sinty.NewSparkLine(60, color)
+    chartMargins(chart.Area)
+    wrap.Append(chart.Area)
+    root.Append(wrap)
+    statCard { root = root value = amount detail = line first = chart second = chart }
+}
+
+fn newDualCard(title String, icon String, first String, second String, value String) statCard {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("monitor-card")
+    const amount = sit.NewLabel(value)
+    const line = sit.NewLabel("")
+    root.Append(cardHeader(title, icon, amount))
+    cardDetail(line)
+    root.Append(line)
+    const below = sinty.NewSparkLine(60, first)
+    const above = sinty.NewSparkLine(60, second)
+    const overlay = sit.NewOverlay()
+    below.Area.SetHexpand(true)
+    below.Area.SetVexpand(true)
+    above.Area.SetHexpand(true)
+    above.Area.SetVexpand(true)
+    overlay.SetChild(below.Area)
+    overlay.AddOverlay(above.Area)
+    chartMargins(overlay)
+    overlay.SetVexpand(true)
+    root.Append(overlay)
+    statCard { root = root value = amount detail = line first = below second = above }
+}
+
+fn buildResources() sit.WidgetRef {
+    const tier = findMemoryTier()
+    const tiered = tier.present
+    const compute = gio.FileTest(computeFolder(), gio.FileTestIsDir())
+    const count = countCores()
+    const column = sit.NewBox(.Vertical, 12)
+    column.SetMarginBottom(16)
+    column.SetMarginStart(14)
+    column.SetMarginEnd(14)
+    const cpu = newStatCard("CPU", "computer-symbolic", "#3584e4", "0%", tr("Loading…"))
+    const row = sit.NewBox(.Horizontal, 3)
+    row.SetMarginStart(14)
+    row.SetMarginEnd(14)
+    row.SetMarginBottom(10)
+    row.SetSizeRequest(-1, 28)
+    var bars = col.NewVec<sit.WidgetRef>()
+    var cores = col.NewVec<cpuTimes>()
+    var index = 0
+    while index < count {
+        const bar = sinty.NewMiniBar("#3584e4")
+        bar.Widget.SetHexpand(true)
+        row.Append(bar.Widget)
+        bars.Push(bar.Widget)
+        cores.Push(cpuTimes { total = 0 idle = 0 })
+        index += 1
+    }
+    cpu.root.Append(row)
+    const gpu = newStatCard("GPU", "video-display-symbolic", "#f39c12", "0%", system.Graphics())
+    gpu.root.SetVisible(false)
+    const memory = newStatCard("Memory", "drive-multidisk-symbolic", "#9b59b6", "0%", "")
+    const disk = newDualCard("Disk I/O", "drive-harddisk-symbolic", "#2ecc71", "#e74c3c", tr("0 KB/s"))
+    const network = newDualCard("Network", "network-wired-symbolic", "#f39c12", "#1abc9c", tr(inward() + " 0 KB/s"))
+    column.Append(cpu.root)
+    column.Append(gpu.root)
+    column.Append(memory.root)
+    column.Append(disk.root)
+    column.Append(network.root)
+    const schedule = newStatCard("Disk Priority", "drive-harddisk-symbolic", "#2980b9", "", "")
+    schedule.root.SetVisible(false)
+    column.Append(schedule.root)
+    const tiering = newStatCard("Memory Tiering", "drive-multidisk-symbolic", "#16a085", "0%", "")
+    if tiered { column.Append(tiering.root) }
+    const reuse = newStatCard(tr("Sinty Compute"), "media-playlist-repeat-symbolic", "#8e44ad", "0%", "")
+    if compute { column.Append(reuse.root) }
+    const made = resourceCards {
+        cpu = cpu gpu = gpu memory = memory disk = disk network = network schedule = schedule tiering = tiering compute = reuse
+    }
+    cards.Edit(fn(&held Option<resourceCards>) void capture(made) { held = .Some(made) })
+    var pendingBars Option<col.Vec<sit.WidgetRef>> = .Some($bars)
+    var pendingCores Option<col.Vec<cpuTimes>> = .Some($cores)
+    resources.Edit(fn(&held resourceState) void capture(&pendingBars, &pendingCores, tier, compute) {
+        match replace pendingBars with .None {
+            Some(list): { held.bars = $list }
+            None: {}
+        }
+        match replace pendingCores with .None {
+            Some(list): { held.cores = $list }
+            None: {}
+        }
+        held.tier = tier.copy()
+        held.compute = compute
+    })
+    column.AsWidget()
+}
+
+/// Reads the cold tier from the configuration of the memory tiering service.
+fn findMemoryTier() memoryTier {
+    var tier = memoryTier { present = false path = "" capacity = 0 mode = "" }
+    if !gio.FileTest("/dev/mts", gio.FileTestExists()) return tier
+    const list = lines(sinty.ReadTextFile("/etc/mts/mts.conf"))
+    var cold = false
+    var index = 0
+    while index < list.Len() {
+        const line = texts.Trim(list.At(index))
+        index += 1
+        const lower = texts.Lower(line)
+        if text.StartsWith(line, "[") {
+            cold = text.StartsWith(lower, "[tier") && text.Contains(lower, "cold")
+            continue
+        }
+        const pair = texts.Cut(line, "=")
+        if tier.mode == "" && text.StartsWith(lower, "mode=") { tier.mode = texts.Trim(pair.After) }
+        if cold && text.StartsWith(line, "Provider=") { tier.path = texts.Trim(pair.After) }
+        if cold && text.StartsWith(line, "CapacityBytes=") { tier.capacity = numeric.ParseInt64(texts.Trim(pair.After)) }
+    }
+    tier.present = tier.path != "" && tier.capacity > 0
+    tier
+}
+
+fn percent(value f64) String { number(wholeOf(value * 100.0)) + "%" }
+
+/// Reads the numbers of a line separated by blanks.
+fn numbersOf(line String) col.Vec<i64> {
+    const parts = texts.Fields(line)
+    var found = col.NewVec<i64>()
+    var index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        index += 1
+        if texts.IsDigit(texts.ByteAt(part, 0)) { found.Push(numeric.ParseInt64(part)) }
+    }
+    found
+}
+
+fn numberAt(list col.Vec<i64>, index i32) i64 {
+    var found i64 = 0
+    if index < list.Len() { list.Visit(index, fn(value i64) void capture(&found) { found = value }) }
+    found
+}
+
+fn sumOf(list col.Vec<i64>) i64 {
+    var total i64 = 0
+    list.Each(fn(index i32, value i64) void capture(&total) {
+        discard index
+        total += value
+    })
+    total
+}
+
+fn cpuTimesOf(line String) cpuTimes {
+    const values = numbersOf(line)
+    cpuTimes { total = sumOf(values) idle = numberAt(values, 3) }
+}
+
+/// Returns the busy share between two readings.
+fn busyShare(before cpuTimes, now cpuTimes) f64 {
+    const span = now.total - before.total
+    if span <= 0 return 0.0
+    realOf(span - (now.idle - before.idle)) / realOf(span)
+}
+
+fn updateCore(place i32, now cpuTimes) void {
+    var shown Option<sit.WidgetRef> = .None
+    var share = 0.0
+    resources.Edit(fn(&held resourceState) void capture(now, place, &shown, &share) {
+        if place >= held.cores.Len() || place >= held.bars.Len() return
+        held.bars.Visit(place, fn(found sit.WidgetRef) void capture(&shown) { shown = .Some(found) })
+        held.cores.Edit(place, fn(&kept cpuTimes) void capture(now, &share) {
+            const before = cpuTimes { total = kept.total idle = kept.idle }
+            share = busyShare(before, now)
+            kept.total = now.total
+            kept.idle = now.idle
+        })
+    })
+    match shown {
+        Some(bar): sinty.MiniBarFrom(bar).SetValue(share)
+        None: {}
+    }
+}
+
+fn updateCpu(card statCard) void {
+    const stat = sinty.TryReadTextFile("/proc/stat") else { return }
+    const list = lines(stat)
+    var core = 0
+    var index = 0
+    while index < list.Len() {
+        const line = list.At(index)
+        index += 1
+        if !text.StartsWith(line, "cpu") continue
+        const now = cpuTimesOf(line)
+        if !text.StartsWith(line, "cpu ") {
+            updateCore(core, now)
+            core += 1
+            continue
+        }
+        const share = resources.Edit(fn(&held resourceState) f64 capture(now) {
+            const busy = busyShare(held.cpu, now)
+            held.cpu = cpuTimes { total = now.total idle = now.idle }
+            held.lastCpu = busy
+            busy
+        })
+        card.push(share)
+        card.value.SetLabel(percent(share))
+    }
+    const model = processorModel()
+    if model != "" { card.detail.SetLabel(model) }
+}
+
+fn processorModel() String {
+    const list = lines(sinty.ReadTextFile("/proc/cpuinfo"))
+    var index = 0
+    while index < list.Len() {
+        const line = list.At(index)
+        index += 1
+        if !text.StartsWith(line, "model name") continue
+        const parts = texts.Split(line, 58)
+        if parts.Len() >= 2 return texts.Trim(parts.At(1))
+        return ""
+    }
+    ""
+}
+
+/// The memory of the computer in kilobytes.
+struct memoryUse {
+    total i64
+    available i64
+    cached i64
+    swapTotal i64
+    swapFree i64
+}
+
+fn readMemory() memoryUse {
+    var use = memoryUse { total = 0 available = 0 cached = 0 swapTotal = 0 swapFree = 0 }
+    const list = lines(sinty.ReadTextFile("/proc/meminfo"))
+    var index = 0
+    while index < list.Len() {
+        const line = list.At(index)
+        index += 1
+        if text.StartsWith(line, "MemTotal:") { use.total = parseKb(line) }
+        if text.StartsWith(line, "MemAvailable:") { use.available = parseKb(line) }
+        if text.StartsWith(line, "Cached:") || text.StartsWith(line, "Buffers:") { use.cached += parseKb(line) }
+        if text.StartsWith(line, "SwapTotal:") { use.swapTotal = parseKb(line) }
+        if text.StartsWith(line, "SwapFree:") { use.swapFree = parseKb(line) }
+    }
+    use
+}
+
+fn updateMemory(card statCard) void {
+    const use = readMemory()
+    if use.total <= 0 return
+    const used = use.total - use.available
+    const share = realOf(used) / realOf(use.total)
+    resources.Edit(fn(&held resourceState) void capture(share) { held.lastMemory = share })
+    card.push(share)
+    card.show(percent(share), i18n.Fill3(tr("%s / %s  (cached %s)"), formatKb(used), formatKb(use.total), formatKb(use.cached)))
+}
+
+fn since(now i64, before i64) i64 { if now >= before { now - before } else { 0 } }
+
+fn updateDisk(card statCard) void {
+    const stats = sinty.TryReadTextFile("/proc/diskstats") else { return }
+    const list = lines(stats)
+    var read i64 = 0
+    var written i64 = 0
+    var index = 0
+    while index < list.Len() {
+        const parts = texts.Fields(list.At(index))
+        index += 1
+        if parts.Len() < 13 continue
+        if !isDiskDevice(parts.At(2)) continue
+        read += numeric.ParseInt64(parts.At(5))
+        written += numeric.ParseInt64(parts.At(9))
+    }
+    var readNow i64 = 0
+    var writtenNow i64 = 0
+    resources.Edit(fn(&held resourceState) void capture(read, written, &readNow, &writtenNow) {
+        readNow = since(read, held.diskRead) / 2
+        writtenNow = since(written, held.diskWritten) / 2
+        held.diskRead = read
+        held.diskWritten = written
+    })
+    const most = 512000.0
+    card.pushBoth(realOf(readNow) / most, realOf(writtenNow) / most)
+    card.show(i18n.Fill1(tr(outward() + " %s/s"), formatKb(writtenNow)), i18n.Fill1(tr(inward() + " %s/s read"), formatKb(readNow)))
+}
+
+fn updateNetwork(card statCard) void {
+    const stats = sinty.TryReadTextFile("/proc/net/dev") else { return }
+    const list = lines(stats)
+    var received i64 = 0
+    var sent i64 = 0
+    var index = 0
+    while index < list.Len() {
+        const line = texts.Trim(list.At(index))
+        index += 1
+        if text.StartsWith(line, "lo:") || !text.Contains(line, ":") continue
+        const values = numbersOf(texts.Split(line, 58).At(1))
+        if values.Len() < 9 continue
+        received += numberAt(values, 0)
+        sent += numberAt(values, 8)
+    }
+    var receivedNow i64 = 0
+    var sentNow i64 = 0
+    resources.Edit(fn(&held resourceState) void capture(received, sent, &receivedNow, &sentNow) {
+        receivedNow = since(received, held.received) / 1024
+        sentNow = since(sent, held.sent) / 1024
+        held.received = received
+        held.sent = sent
+    })
+    const most = 102400.0
+    card.pushBoth(realOf(receivedNow) / most, realOf(sentNow) / most)
+    card.show(i18n.Fill1(tr(inward() + " %s/s"), formatKb(receivedNow)), i18n.Fill1(tr(outward() + " %s/s sent"), formatKb(sentNow)))
+}
+
+/// Returns the bytes swapped to the cold tier, or a negative number when it is not a swap area.
+fn tierSwapUsed(capacity i64) i64 {
+    const list = lines(sinty.ReadTextFile("/proc/swaps"))
+    var index = 0
+    while index < list.Len() {
+        const values = numbersOf(list.At(index))
+        index += 1
+        if values.Len() >= 2 && numberAt(values, 0) * 1024 == capacity return numberAt(values, 1) * 1024
+    }
+    -1
+}
+
+fn updateTiering(card statCard) void {
+    const tier = resources.With(fn(held resourceState) memoryTier { held.tier.copy() })
+    if !tier.present return
+    var used = tierSwapUsed(tier.capacity)
+    if used < 0 { used = allocatedSize(tier.path) }
+    if used < 0 return
+    const share = reals.Clamped(realOf(used) / realOf(tier.capacity), 0.0, 1.0)
+    card.push(share)
+    const mode = if tier.mode != "" { text.Copy(tier.mode) } else { "enforce" }
+    card.show(percent(share), i18n.Fill3(tr("%s   cold %s / %s"), mode, formatKb(used / 1024), formatKb(tier.capacity / 1024)))
+}
+
+/// What the disk scheduler reports, summed over the disks.
+struct scheduleUse {
+    active bool
+    limit i64
+    misses i64
+    sync i64
+    read i64
+    background i64
+}
+
+fn addSchedule(&use scheduleUse, path String) void {
+    const shown = sinty.TryReadTextFile(path) else { return }
+    if !text.Contains(shown, "background_limit") return
+    use.active = true
+    const list = lines(shown)
+    var index = 0
+    while index < list.Len() {
+        const parts = texts.Split(list.At(index), 32)
+        index += 1
+        if parts.Len() != 2 continue
+        const value = numeric.ParseInt64(parts.At(1))
+        const name = parts.At(0)
+        if name == "background_limit" { use.limit += value }
+        if name == "violations" { use.misses += value }
+        if name == "sync_p99_us" && value > use.sync { use.sync = value }
+        if name == "read_p99_us" && value > use.read { use.read = value }
+        if name == "background_bytes" { use.background += value }
+    }
+}
+
+fn updateSchedule(card statCard) void {
+    var use = scheduleUse { active = false limit = 0 misses = 0 sync = 0 read = 0 background = 0 }
+    if texts.Trim(sinty.ReadTextFile("/sys/kernel/sinty_scheduler/enable")) == "1" {
+        addSchedule(&use, "/sys/kernel/sinty_scheduler/stats")
+    }
+    const disks = directoryNames("/sys/block")
+    var index = 0
+    while index < disks.Len() {
+        addSchedule(&use, "/sys/block/" + disks.At(index) + "/queue/iosched/stats")
+        index += 1
+    }
+    card.root.SetVisible(use.active)
+    if !use.active return
+    const wait = realOf(use.sync) / 1000.0
+    const height = wait / 50.0
+    card.push(if height > 1.0 { 1.0 } else { height })
+    var values = texts.NewList()
+    values.Append(i18n.FormatFixed(realOf(use.read) / 1000.0, 1))
+    values.Append(number(use.limit))
+    values.Append(number(use.misses))
+    values.Append(formatKb(use.background / 1024))
+    card.show(i18n.Fill1(tr("%.1f ms"), i18n.FormatFixed(wait, 1)),
+        i18n.Fill(tr("reads %.1f ms   background limit %s   misses %s   background %s"), values))
+}
+
+fn readCompute(name String) i64 { numeric.ParseInt64(texts.Trim(sinty.ReadTextFile(computeFolder() + "/" + name))) }
+
+fn updateCompute(card statCard) void {
+    if !resources.With(fn(held resourceState) bool { held.compute }) return
+    const mode = texts.Trim(sinty.ReadTextFile(computeFolder() + "/mode"))
+    const hits = readCompute("hits")
+    const lookups = hits + readCompute("misses")
+    const share = if lookups > 0 { realOf(hits) / realOf(lookups) } else { 0.0 }
+    card.push(share)
+    card.value.SetLabel(percent(share))
+    if readCompute("enabled") != 1 {
+        card.detail.SetLabel(tr("off"))
+        return
+    }
+    const saved = readCompute("saved_ns") / 1000000
+    card.detail.SetLabel(i18n.Fill3(tr("%s   %s reused, %s ms saved"), mode, number(hits), number(saved)))
+}
+
+/// Reads everything again and tells the dock.
+fn updateResources() void {
+    const shown = shownCards() else { return }
+    updateCpu(shown.cpu)
+    updateMemory(shown.memory)
+    updateDisk(shown.disk)
+    updateNetwork(shown.network)
+    updateTiering(shown.tiering)
+    updateSchedule(shown.schedule)
+    updateCompute(shown.compute)
+    pushDockWidgets()
+}
+
+/// Counts the starts and stops of the sensors; the readers of an older turn end by themselves.
+@threadlocal
+var sensorTurn sinty.SharedCounter = sinty.NewSharedCounter(0)
+
+@threadlocal
+var sensorsRunning bool = false
+
+fn counterOf(bytes i64) i32 {
+    if bytes < 0 return -1
+    match i32.From(bytes / 1024) {
+        Ok(found): found
+        Err(_): 2147483647
+    }
+}
+
+fn milleOf(value f64) i32 {
+    if value < 0.0 return -1
+    match i32.From(reals.Whole(value * 1000.0)) {
+        Ok(found): found
+        Err(_): -1
+    }
+}
+
+fn nextTurn() sinty.SharedCounter {
+    sensorTurn.With(fn(held sinty.SharedCounter) sinty.SharedCounter {
+        held.Set(held.Get() + 1)
+        held.Clone()
+    })
+}
+
+/// Reads the graphics processor every second on a thread of its own until stopSensors.
+fn startSensors() void {
+    if sensorsRunning.With(fn(held bool) bool { held }) return
+    sensorsRunning.Edit(fn(&held bool) void { held = true })
+    const turn = nextTurn()
+    const mine = turn.Get()
+    const serial = sinty.NewSharedCounter(0)
+    const load = sinty.NewSharedCounter(-1)
+    const used = sinty.NewSharedCounter(-1)
+    const total = sinty.NewSharedCounter(-1)
+    const running = turn.Clone()
+    const count = serial.Clone()
+    const busy = load.Clone()
+    const taken = used.Clone()
+    const whole = total.Clone()
+    discard sinty.RunInThread(fn() void capture($running, $count, $busy, $taken, $whole, mine) {
+        var monitor = system.NewSensorMonitor()
+        while running.Get() == mine {
+            monitor.Refresh()
+            if monitor.GpuSampling { monitor.ApplyNvidia(system.QueryNvidia()) }
+            busy.Set(milleOf(monitor.GpuUtilization))
+            taken.Set(counterOf(monitor.VramUsedBytes))
+            whole.Set(counterOf(monitor.VramTotalBytes))
+            count.Set(count.Get() + 1)
+            gio.Usleep(1000000)
+        }
+    }, fn() void {})
+    var seen = 0
+    discard sit.AddTimeout(sit.PriorityDefault(), 1000, fn() bool capture($turn, $serial, $load, $used, $total, mine, var seen) {
+        if turn.Get() != mine return false
+        const now = serial.Get()
+        if now == seen return true
+        seen = now
+        showGraphics(load.Get(), used.Get(), total.Get())
+        true
+    })
+}
+
+fn stopSensors() void {
+    sensorsRunning.Edit(fn(&held bool) void { held = false })
+    discard nextTurn()
+}
+
+fn showGraphics(load i32, used i32, total i32) void {
+    const shown = shownCards() else { return }
+    const share = if load < 0 { -1.0 } else { reals.Of(i64.From(load)) / 1000.0 }
+    resources.Edit(fn(&held resourceState) void capture(share) { held.lastGpu = share })
+    const card = shown.gpu
+    card.root.SetVisible(load >= 0)
+    if load < 0 return
+    card.push(share)
+    card.value.SetLabel(percent(share))
+    if total > 0 {
+        card.detail.SetLabel(i18n.Fill3(tr("%s  (VRAM %s / %s)"), system.Graphics(), formatKb(i64.From(used)), formatKb(i64.From(total))))
+    }
+    if total <= 0 && used >= 0 {
+        card.detail.SetLabel(i18n.Fill2(tr("%s  (GPU memory %s)"), system.Graphics(), formatKb(i64.From(used))))
+    }
+    pushDockWidgets()
+}
+
+fn dockCircle(id String, share f64, tooltip String, color String) sinty.Variant {
+    var props = sinty.NewVariantBuilder("a{sv}")
+    props.AddEntry("id", sinty.VariantText(id))
+    props.AddEntry("fraction", sinty.VariantDouble(share))
+    props.AddEntry("label", sinty.VariantText(number(wholeOf(share * 100.0))))
+    props.AddEntry("diameter", sinty.VariantInt32(32))
+    props.AddEntry("tooltip", sinty.VariantText(tooltip))
+    props.AddEntry("color", sinty.VariantText(color))
+    sinty.VariantTuple2(sinty.VariantText("circular_progress"), props.End())
+}
+
+/// Shows the loads next to the icon of the app in the dock.
+fn pushDockWidgets() void {
+    const bus = sinty.SessionBus() else { return }
+    var cpu = 0.0
+    var memory = 0.0
+    var gpu = -1.0
+    resources.With(fn(held resourceState) void capture(&cpu, &memory, &gpu) {
+        cpu = held.lastCpu
+        memory = held.lastMemory
+        gpu = held.lastGpu
+    })
+    var list = sinty.NewVariantBuilder("a(sa{sv})")
+    list.Add(dockCircle("cpu", cpu, "CPU", "#3584e4"))
+    list.Add(dockCircle("mem", memory, "Memory", "#33d17a"))
+    if gpu >= 0.0 { list.Add(dockCircle("gpu", gpu, "GPU", "#f39c12")) }
+    bus.Call("dev.sinty.Dock", "/dev/sinty/Dock", "dev.sinty.Dock", "SetSuffix",
+        sinty.VariantTuple2(sinty.VariantText(monitorId()), list.End()), 5000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            discard problem
+        })
+}

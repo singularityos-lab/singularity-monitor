@@ -1,0 +1,331 @@
+package main
+
+import reals
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sinty.numeric as numeric
+import sit
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+/// What one reading tells of a process.
+struct processSample implements col.Cloner<processSample> {
+    pid i32
+    name String
+    state String
+    ticks i64
+    memory i64
+    user i64
+    command String
+
+    fn Clone(self) processSample {
+        processSample {
+            pid = self.pid name = text.Copy(self.name) state = text.Copy(self.state) ticks = self.ticks
+            memory = self.memory user = self.user command = text.Copy(self.command)
+        }
+    }
+}
+
+/// Reads the total and the idle time of all the processors.
+fn totalTimes() cpuTimes {
+    const first = lines(sinty.ReadTextFile("/proc/stat")).At(0)
+    const values = numbersOf(first)
+    cpuTimes { total = sumOf(values) idle = numberAt(values, 3) + numberAt(values, 4) }
+}
+
+fn lastIndexOf(value String, code u64) i32 {
+    var at u64 = 0
+    var found = -1
+    const size = text.ByteLen(value)
+    while at < size {
+        if texts.ByteAt(value, at) == code {
+            const place = i32.From(at) else { return found }
+            found = place
+        }
+        at += 1
+    }
+    found
+}
+
+/// Reads the name between the parentheses and the fields after them.
+fn sampleProcess(pid i32) Option<processSample> {
+    const stat = sinty.TryReadTextFile(procPath(pid, "stat")) else { return .None }
+    const closing = lastIndexOf(stat, 41)
+    if closing < 0 return .None
+    const end = u64.From(closing) else { return .None }
+    const opening = texts.Cut(stat, "(")
+    if !opening.Found return .None
+    const start = text.ByteLen(opening.Before) + 1
+    if end < start return .None
+    const rest = texts.Split(texts.Slice(stat, end + 2, text.ByteLen(stat)), 32)
+    if rest.Len() < 22 return .None
+    var sample = processSample {
+        pid = pid name = texts.Slice(stat, start, end) state = rest.At(0)
+        ticks = numeric.ParseInt64(rest.At(11)) + numeric.ParseInt64(rest.At(12))
+        memory = numeric.ParseInt64(rest.At(21)) * (pageSize() / 1024) user = 0 command = ""
+    }
+    const status = lines(sinty.ReadTextFile(procPath(pid, "status")))
+    var index = 0
+    while index < status.Len() {
+        const line = status.At(index)
+        index += 1
+        if text.StartsWith(line, "Uid:") {
+            sample.user = numeric.ParseInt64(texts.Fields(texts.Slice(line, 4, text.ByteLen(line))).At(0))
+        }
+    }
+    const command = commandLine(pid)
+    sample.command = if text.ByteLen(command) > 200 { texts.Slice(command, 0, 200) } else { command }
+    .Some(sample)
+}
+
+fn sampleProcesses() col.Vec<processSample> {
+    var found = col.NewVec<processSample>()
+    runningProcesses().Each(fn(index i32, pid i32) void capture(&found) {
+        discard index
+        match sampleProcess(pid) {
+            Some(sample): found.Push($sample)
+            None: {}
+        }
+    })
+    found
+}
+
+fn tenths(value f64) f64 { numeric.Round(value * 10.0) / 10.0 }
+
+fn megabytes(kb i64) f64 { numeric.Round(realOf(kb) / 102.4) / 10.0 }
+
+fn reportOverview(call sinty.AgentCall) void {
+    const before = totalTimes()
+    const kept = sinty.KeepAgentCall(call)
+    discard sit.AddTimeout(sit.PriorityDefault(), 500, fn() bool capture($kept, before) {
+        const busy = busyShare(before, totalTimes()) * 100.0
+        const use = readMemory()
+        var writer = json.NewWriter(false)
+        writer.BeginObject()
+        writer.SetMemberName("cpu_percent")
+        writer.AddDoubleValue(tenths(busy))
+        writer.SetMemberName("cpus")
+        writer.AddIntValue(i64.From(processorCount()))
+        const load = sinty.ReadTextFile("/proc/loadavg")
+        if load != "" {
+            const parts = texts.Fields(load)
+            writer.SetMemberName("load")
+            writer.BeginArray()
+            var index = 0
+            while index < 3 && index < parts.Len() {
+                writer.AddDoubleValue(reals.Scan(parts.At(index)).Value)
+                index += 1
+            }
+            writer.EndArray()
+        }
+        writer.SetMemberName("memory_total_mb")
+        writer.AddDoubleValue(megabytes(use.total))
+        writer.SetMemberName("memory_used_mb")
+        writer.AddDoubleValue(megabytes(use.total - use.available))
+        writer.SetMemberName("memory_percent")
+        writer.AddDoubleValue(if use.total > 0 { tenths(100.0 * realOf(use.total - use.available) / realOf(use.total)) } else { 0.0 })
+        writer.SetMemberName("swap_total_mb")
+        writer.AddDoubleValue(megabytes(use.swapTotal))
+        writer.SetMemberName("swap_used_mb")
+        writer.AddDoubleValue(megabytes(use.swapTotal - use.swapFree))
+        const up = sinty.ReadTextFile("/proc/uptime")
+        if up != "" {
+            writer.SetMemberName("uptime_seconds")
+            writer.AddIntValue(reals.Whole(reals.Scan(texts.Split(up, 32).At(0)).Value))
+        }
+        writer.SetMemberName("processes")
+        writer.AddIntValue(i64.From(sampleProcesses().Len()))
+        writer.EndObject()
+        sinty.ReplyIntent(kept, writer.Text())
+        false
+    })
+}
+
+/// A process with the share of the processors it used.
+struct busySample implements col.Cloner<busySample> {
+    sample processSample
+    cpu f64
+
+    fn Clone(self) busySample { busySample { sample = self.sample.Clone() cpu = self.cpu } }
+}
+
+fn reportProcesses(call sinty.AgentCall) void {
+    var arguments = sinty.AgentArguments(call)
+    const query = gio.Utf8Casefold(wordOf(arguments.Take("query")))
+    const memory = wordOf(arguments.Take("sort")) == "memory"
+    var limit i64 = 10
+    match arguments.Take("limit") {
+        Some(value): {
+            const asked = json.IntOf(value)
+            limit = if asked < 1 { 1 } else { if asked > 100 { 100 } else { asked } }
+        }
+        None: {}
+    }
+    const first = sampleProcesses()
+    const before = totalTimes()
+    const kept = sinty.KeepAgentCall(call)
+    discard sit.AddTimeout(sit.PriorityDefault(), 500, fn() bool capture($kept, $query, $first, before, memory, limit) {
+        const second = sampleProcesses()
+        const span = realOf(totalTimes().total - before.total) / realOf(i64.From(processorCount()))
+        sinty.ReplyIntent(kept, describeProcesses(first, second, span, query, memory, limit))
+        false
+    })
+}
+
+fn wordOf($value Option<tree.Value>) String {
+    const found = value else { return "" }
+    const word = json.TextOf(found) else { return "" }
+    texts.Trim(word)
+}
+
+fn describeProcesses(
+    first col.Vec<processSample>, second col.Vec<processSample>, span f64, query String, memory bool, limit i64
+) String {
+    var earlier = col.NewMap<i64>()
+    first.Each(fn(index i32, sample processSample) void capture(&earlier) {
+        discard index
+        earlier.Set(small(sample.pid), sample.ticks)
+    })
+    var list = col.NewVec<busySample>()
+    second.Each(fn(index i32, sample processSample) void capture(&list, earlier, span, query) {
+        discard index
+        if !text.IsEmpty(query) && !text.Contains(gio.Utf8Casefold(sample.name), query) &&
+            !text.Contains(gio.Utf8Casefold(sample.command), query) && !text.Equal(small(sample.pid), query) return
+        var share = 0.0
+        const ticks = sample.ticks
+        discard earlier.Visit(small(sample.pid), fn(kept i64) void capture(&share, ticks, span) {
+            if span > 0.0 { share = 100.0 * realOf(ticks - kept) / span }
+        })
+        list.Push(busySample { sample = sample.Clone() cpu = share })
+    })
+    list.Sort(fn(left busySample, right busySample) i32 capture(memory) {
+        if !memory && left.cpu != right.cpu return if left.cpu > right.cpu { -1 } else { 1 }
+        if left.sample.memory == right.sample.memory return 0
+        if left.sample.memory > right.sample.memory return -1
+        1
+    })
+    var writer = json.NewWriter(false)
+    writer.BeginObject()
+    writer.SetMemberName("sorted_by")
+    writer.AddStringValue(if memory { "memory" } else { "cpu" })
+    writer.SetMemberName("matches")
+    writer.AddIntValue(i64.From(list.Len()))
+    writer.SetMemberName("processes")
+    writer.BeginArray()
+    var index = 0
+    while index < list.Len() && i64.From(index) < limit {
+        const entry = col.At(list, index)
+        index += 1
+        writer.BeginObject()
+        writer.SetMemberName("pid")
+        writer.AddIntValue(i64.From(entry.sample.pid))
+        writer.SetMemberName("name")
+        writer.AddStringValue(entry.sample.name)
+        writer.SetMemberName("user")
+        writer.AddStringValue(userName(entry.sample.user))
+        writer.SetMemberName("cpu_percent")
+        writer.AddDoubleValue(tenths(entry.cpu))
+        writer.SetMemberName("memory_mb")
+        writer.AddDoubleValue(megabytes(entry.sample.memory))
+        writer.SetMemberName("state")
+        writer.AddStringValue(entry.sample.state)
+        if entry.sample.command != "" {
+            writer.SetMemberName("command")
+            writer.AddStringValue(entry.sample.command)
+        }
+        writer.EndObject()
+    }
+    writer.EndArray()
+    writer.EndObject()
+    writer.Text()
+}
+
+fn processGone(pid i32) bool {
+    const stat = sinty.TryReadTextFile(procPath(pid, "stat")) else { return true }
+    const end = u64.From(lastIndexOf(stat, 41)) else { return true }
+    texts.Slice(stat, end + 2, end + 3) == "Z"
+}
+
+fn endProcess(call sinty.AgentCall) void {
+    var arguments = sinty.AgentArguments(call)
+    const asked = arguments.Take("pid") else {
+        sinty.FailIntent(call, .InvalidArgument, "give the pid; find it with monitor_processes")
+        return
+    }
+    const pid = smallOf(json.IntOf(asked))
+    if pid <= 1 {
+        sinty.FailIntent(call, .InvalidArgument, "pid " + small(pid) + " cannot be stopped")
+        return
+    }
+    if pid == ownProcess() {
+        sinty.FailIntent(call, .InvalidArgument, "Monitor cannot stop itself")
+        return
+    }
+    const sample = sampleProcess(pid) else {
+        sinty.FailIntent(call, .NotFound, "no process " + small(pid))
+        return
+    }
+    if sample.user != ownUser() {
+        sinty.FailIntent(call, .PermissionDenied, sample.name + " belongs to " + userName(sample.user))
+        return
+    }
+    const expected = wordOf(arguments.Take("name"))
+    if expected != "" && gio.Utf8Casefold(expected) != gio.Utf8Casefold(sample.name) {
+        sinty.FailIntent(call, .InvalidArgument, "pid " + small(pid) + " is " + sample.name + ", not " + expected)
+        return
+    }
+    var force = false
+    match arguments.Take("force") {
+        Some(value): {
+            match value {
+                Bool(on): { force = on }
+                _: {}
+            }
+        }
+        None: {}
+    }
+    const problem = sendSignal(pid, if force { signalKill() } else { signalTerminate() })
+    if problem != 0 {
+        sinty.FailIntent(call, .Failed, errorText(problem))
+        return
+    }
+    const kept = sinty.KeepAgentCall(call)
+    const name = text.Copy(sample.name)
+    var tries = 0
+    discard sit.AddTimeout(sit.PriorityDefault(), 100, fn() bool capture($kept, $name, pid, force, var tries) {
+        tries += 1
+        const gone = processGone(pid)
+        if !gone && tries < 20 return true
+        var writer = json.NewWriter(false)
+        writer.BeginObject()
+        writer.SetMemberName("pid")
+        writer.AddIntValue(i64.From(pid))
+        writer.SetMemberName("name")
+        writer.AddStringValue(name)
+        writer.SetMemberName("signal")
+        writer.AddStringValue(if force { "KILL" } else { "TERM" })
+        writer.SetMemberName("exited")
+        writer.AddBooleanValue(gone)
+        if !gone {
+            writer.SetMemberName("hint")
+            writer.AddStringValue("still running after 2 seconds; force stops it at once")
+        }
+        writer.EndObject()
+        sinty.ReplyIntent(kept, writer.Text())
+        false
+    })
+}
+
+fn installIntents(host sinty.AppHost) void {
+    host.AddIntent("monitor_overview", "How busy the computer is now: processor use, memory, swap, load and uptime.",
+        "{\"type\":\"object\",\"properties\":{}}", .Read, fn(call sinty.AgentCall) void { reportOverview(call) })
+    host.AddIntent("monitor_processes", "The running processes using the most processor (or memory when sort is memory), optionally filtered by name, command or pid.",
+        "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"sort\":{\"type\":\"string\",\"enum\":[\"cpu\",\"memory\"]},\"limit\":{\"type\":\"integer\"}}}",
+        .Read, fn(call sinty.AgentCall) void { reportProcesses(call) })
+    host.AddIntent("monitor_end_process", "End one of your processes by pid, asking it to quit; force kills it at once and loses unsaved work. name guards against a reused pid.",
+        "{\"type\":\"object\",\"properties\":{\"pid\":{\"type\":\"integer\"},\"name\":{\"type\":\"string\"},\"force\":{\"type\":\"boolean\"}},\"required\":[\"pid\"]}",
+        .Irreversible, fn(call sinty.AgentCall) void { endProcess(call) })
+}
