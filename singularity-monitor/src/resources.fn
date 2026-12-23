@@ -687,7 +687,7 @@ fn pushDockWidgets() void {
     list.Add(dockCircle("mem", memory, "Memory", "#33d17a"))
     if gpu >= 0.0 { list.Add(dockCircle("gpu", gpu, "GPU", "#f39c12")) }
     bus.Call("dev.sinty.Dock", "/dev/sinty/Dock", "dev.sinty.Dock", "SetSuffix",
-        sinty.VariantTuple2(sinty.VariantText(monitorId()), list.End()), 5000,
+        sinty.VariantTuple2(sinty.VariantText(monitorId()), sinty.VariantBoxed(list.End())), 5000,
         fn(reply Option<sinty.Variant>, problem String) void {
             discard reply
             discard problem
