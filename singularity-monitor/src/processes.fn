@@ -115,7 +115,7 @@ fn showProcesses(found col.Vec<processInfo>) void {
         info.received = networkUse.With(fn(held system.ProcessNetworkUsage) f64 capture(info) { held.ReceivedRate(info.pid) })
         info.sent = networkUse.With(fn(held system.ProcessNetworkUsage) f64 capture(info) { held.SentRate(info.pid) })
         info.groupKey = if text.StartsWith(info.name, "singularity-") {
-            texts.Slice(info.name, 11, text.ByteLen(info.name))
+            texts.Slice(info.name, 12, text.ByteLen(info.name))
         } else {
             text.Copy(info.name)
         }
@@ -222,46 +222,35 @@ fn buildProcesses() sit.WidgetRef {
     const name = sit.NewColumnViewColumn(.Some("Process"), .Some(nameFactory().AsListItemFactory()))
     name.SetExpand(true)
     columns.AppendColumn(name)
-    columns.AppendColumn(valueColumn("PID", 62, fn(row rowSubject) sit.Label {
-        const label = sit.NewLabel(match row {
+    columns.AppendColumn(valueColumn("PID", 62, .End, ["monospace", "dim-label"], fn(label sit.Label, row rowSubject) void {
+        label.SetLabel(match row {
             Process(info): small(info.pid)
             _: "-"
         })
-        label.SetHalign(.End)
-        label.AddCssClass("monospace")
-        label.AddCssClass("dim-label")
-        label
     }))
-    columns.AppendColumn(valueColumn("CPU %", 66, fn(row rowSubject) sit.Label {
+    columns.AppendColumn(valueColumn("CPU %", 66, .End, [], fn(label sit.Label, row rowSubject) void {
         const share = match row {
             Group(group): group.cpu
             Process(info): info.cpu
             Nothing: 0.0
         }
-        const label = sit.NewLabel(i18n.FormatFixed(share, 1) + "%")
-        label.SetHalign(.End)
+        label.SetLabel(i18n.FormatFixed(share, 1) + "%")
         markLoad(label, share)
-        label
     }))
-    columns.AppendColumn(valueColumn("Memory", 84, fn(row rowSubject) sit.Label {
-        const label = sit.NewLabel(formatKb(match row {
+    columns.AppendColumn(valueColumn("Memory", 84, .End, [], fn(label sit.Label, row rowSubject) void {
+        label.SetLabel(formatKb(match row {
             Group(group): group.memory
             Process(info): info.memory
             Nothing: 0
         }))
-        label.SetHalign(.End)
-        label
     }))
-    columns.AppendColumn(valueColumn(tr("GPU"), 62, fn(row rowSubject) sit.Label { graphicsCell(row) }))
-    columns.AppendColumn(valueColumn(tr("Network"), 86, fn(row rowSubject) sit.Label { networkCell(row) }))
-    columns.AppendColumn(valueColumn("User", 80, fn(row rowSubject) sit.Label {
-        const label = sit.NewLabel(match row {
+    columns.AppendColumn(valueColumn(tr("GPU"), 62, .End, [], fn(label sit.Label, row rowSubject) void { graphicsCell(label, row) }))
+    columns.AppendColumn(valueColumn(tr("Network"), 86, .End, [], fn(label sit.Label, row rowSubject) void { networkCell(label, row) }))
+    columns.AppendColumn(valueColumn("User", 80, .Start, ["dim-label"], fn(label sit.Label, row rowSubject) void {
+        label.SetLabel(match row {
             Process(info): text.Copy(info.user)
             _: ""
         })
-        label.SetHalign(.Start)
-        label.AddCssClass("dim-label")
-        label
     }))
     var shown Option<sinty.DataListView> = .Some(table)
     processes.Edit(fn(&held processState) void capture(store, model, &shown) {
@@ -273,6 +262,8 @@ fn buildProcesses() sit.WidgetRef {
 }
 
 fn markLoad(label sit.Label, share f64) void {
+    label.RemoveCssClass("monitor-high")
+    label.RemoveCssClass("monitor-med")
     if share > 50.0 {
         label.AddCssClass("monitor-high")
         return
@@ -280,7 +271,7 @@ fn markLoad(label sit.Label, share f64) void {
     if share > 20.0 { label.AddCssClass("monitor-med") }
 }
 
-fn graphicsCell(row rowSubject) sit.Label {
+fn graphicsCell(label sit.Label, row rowSubject) void {
     var share = 0.0
     var memory i64 = 0
     match row {
@@ -294,14 +285,12 @@ fn graphicsCell(row rowSubject) sit.Label {
         }
         Nothing: {}
     }
-    const label = sit.NewLabel(if share > 0.0 || memory > 0 { i18n.FormatFixed(share, 1) + "%" } else { "" })
-    label.SetHalign(.End)
-    if memory > 0 { label.SetTooltipText(i18n.Fill1(tr("GPU memory %s"), formatBytes(memory))) }
+    label.SetLabel(if share > 0.0 || memory > 0 { i18n.FormatFixed(share, 1) + "%" } else { "" })
+    label.SetTooltipText(if memory > 0 { i18n.Fill1(tr("GPU memory %s"), formatBytes(memory)) } else { "" })
     markLoad(label, share)
-    label
 }
 
-fn networkCell(row rowSubject) sit.Label {
+fn networkCell(label sit.Label, row rowSubject) void {
     var received = 0.0
     var sent = 0.0
     match row {
@@ -315,10 +304,8 @@ fn networkCell(row rowSubject) sit.Label {
         }
         Nothing: {}
     }
-    const label = sit.NewLabel(formatRate(received + sent))
-    label.SetHalign(.End)
-    if received + sent >= 1.0 { label.SetTooltipText(i18n.Fill2(tr("Received %s, sent %s"), rateOrZero(received), rateOrZero(sent))) }
-    label
+    label.SetLabel(formatRate(received + sent))
+    label.SetTooltipText(if received + sent >= 1.0 { i18n.Fill2(tr("Received %s, sent %s"), rateOrZero(received), rateOrZero(sent)) } else { "" })
 }
 
 fn rateOrZero(value f64) String {
@@ -327,10 +314,25 @@ fn rateOrZero(value f64) String {
     shown
 }
 
-fn valueColumn(title String, width i32, $make fn(rowSubject) sit.Label) sit.ColumnViewColumn {
+fn valueColumn(title String, width i32, side sit.Align, classes [String], $fill fn(sit.Label, rowSubject) void) sit.ColumnViewColumn {
     const factory = sit.NewSignalListItemFactory()
-    discard factory.OnBind(fn(item sit.ListItem) void capture($make) { item.SetChild(make(subjectAt(item.GetPosition()))) })
-    discard factory.OnUnbind(fn(item sit.ListItem) void { item.UnsetChild() })
+    var looks = texts.NewList()
+    for class in classes { looks.Append(text.Copy(class)) }
+    discard factory.OnSetup(fn(item sit.ListItem) void capture(side, $looks) {
+        const label = sit.NewLabel("")
+        label.SetHalign(side)
+        var index = 0
+        while index < looks.Len() {
+            label.AddCssClass(looks.At(index))
+            index += 1
+        }
+        item.SetChild(label)
+    })
+    discard factory.OnBind(fn(item sit.ListItem) void capture($fill) {
+        const held = item.GetChild() else { return }
+        const label = held.AsLabel() else { return }
+        fill(label, subjectAt(item.GetPosition()))
+    })
     const column = sit.NewColumnViewColumn(.Some(text.Copy(title)), .Some(factory.AsListItemFactory()))
     column.SetFixedWidth(width)
     column.SetExpand(width > 100)
