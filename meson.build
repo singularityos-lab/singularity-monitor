@@ -80,6 +80,7 @@ if get_option('legacy_vala')
   )
 elif foundation_binary == ''
   foundationc = find_program('foundationc')
+  run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'singularity-monitor', check: true)
   custom_target('singularity-monitor',
     output: 'singularity-monitor',
     command: [foundationc, 'build', meson.current_source_dir() / 'singularity-monitor',
@@ -102,6 +103,7 @@ cc       = meson.get_compiler('c')
 foundation_widget = get_option('foundation_widget')
 
 if not get_option('legacy_vala') and foundation_widget == ''
+  run_command('foundation', 'package', 'prepare', meson.current_source_dir() / 'widget', check: true)
   widget_bundle = custom_target('widget-bundle',
     output: 'widget-bundle',
     command: [find_program('foundationc'), 'build-library', meson.current_source_dir() / 'widget',
