@@ -1,6 +1,7 @@
 package main
 
 import sinty
+import sinty.i18n as i18n
 import sit
 import texts
 
@@ -110,10 +111,10 @@ fn endSelected(force bool) void {
     const count = list.Len()
     if count == 0 return
     const sent = if force { signalKill() } else { signalTerminate() }
-    const verb = if force { "Force Kill" } else { "End" }
+    const verb = if force { tr("Force Kill") } else { tr("End") }
     if count > 1 {
-        const start = if force { "Sends SIGKILL to " } else { "Sends SIGTERM to " }
-        confirmSignals(list, sent, verb, start + small(count) + " processes.")
+        const said = if force { tr("Sends SIGKILL to %s processes.") } else { tr("Sends SIGTERM to %s processes.") }
+        confirmSignals(list, sent, verb, i18n.Fill1(said, small(count)))
         return
     }
     list.Visit(0, fn(info processInfo) void capture(sent, verb, force) {

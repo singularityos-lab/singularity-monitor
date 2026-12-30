@@ -3,6 +3,7 @@ package monitorwidget
 import reals
 import sinty
 import sinty.collections as col
+import sinty.i18n as i18n
 import sinty.system as system
 import sit
 import sit.gio as gio
@@ -21,7 +22,7 @@ fn NewStatsProvider() sinty.OverviewWidgetProvider {
     sizes.Push(sinty.NewWidgetSize(1, 2))
     sizes.Push(sinty.NewWidgetSize(2, 2))
     sizes.Push(sinty.NewWidgetSize(4, 2))
-    sinty.NewOverviewWidgetProvider("monitor.system-stats", "dev.sinty.monitor", "System Stats", "utilities-system-monitor-symbolic", sizes,
+    sinty.NewOverviewWidgetProvider("monitor.system-stats", "dev.sinty.monitor", i18n.TrIn("singularity-monitor", "System Stats"), "utilities-system-monitor-symbolic", sizes,
         fn(instance String, size sinty.WidgetSize, $config Option<sinty.Variant>) sit.WidgetRef {
             discard instance
             discard size

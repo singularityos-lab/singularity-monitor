@@ -1,0 +1,287 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-monitor\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%.1f ms"
+msgstr "%.1f ms"
+
+#, c-format
+msgid "%s   %s reused, %s ms saved"
+msgstr "%s   %s riusati, %s ms risparmiati"
+
+#, c-format
+msgid "%s   cold %s / %s"
+msgstr "%s   fredda %s / %s"
+
+#, c-format
+msgid "%s  (GPU memory %s)"
+msgstr "%s  (memoria GPU %s)"
+
+#, c-format
+msgid "%s  (VRAM %s / %s)"
+msgstr "%s  (VRAM %s / %s)"
+
+#, c-format
+msgid "%s %d processes?"
+msgstr "%s %d processi?"
+
+#, c-format
+msgid "%s / %s  (cached %s)"
+msgstr "%s / %s  (in cache %s)"
+
+#, c-format
+msgid "%s \"%s\"?"
+msgstr "%s \"%s\"?"
+
+#, c-format
+msgid "%s/s"
+msgstr "%s/s"
+
+#, c-format
+msgid "%s/s read"
+msgstr "%s/s in lettura"
+
+#, c-format
+msgid "%s/s sent"
+msgstr "%s/s inviati"
+
+msgid "0 KB/s"
+msgstr "0 KB/s"
+
+msgid "Address"
+msgstr "Indirizzo"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "CPU %"
+msgstr "CPU %"
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Close"
+msgstr "Chiudi"
+
+msgid "Close Window"
+msgstr "Chiudi finestra"
+
+msgid "Command:"
+msgstr "Comando:"
+
+msgid "Copy Group Name"
+msgstr "Copia nome del gruppo"
+
+msgid "Copy Name"
+msgstr "Copia nome"
+
+msgid "Copy PID"
+msgstr "Copia PID"
+
+msgid "Disk I/O"
+msgstr "I/O disco"
+
+msgid "Disk Priority"
+msgstr "Priorità del disco"
+
+msgid "Edit"
+msgstr "Modifica"
+
+msgid "End"
+msgstr "Fine"
+
+#, c-format
+msgid "End %s Processes"
+msgstr "Termina %s processi"
+
+msgid "End Process"
+msgstr "Termina processo"
+
+msgid "End Process…"
+msgstr "Termina processo…"
+
+msgid "FD"
+msgstr "FD"
+
+msgid "File"
+msgstr "File"
+
+msgid "Filter processes…"
+msgstr "Filtra processi…"
+
+msgid "Find"
+msgstr "Trova"
+
+msgid "Force Kill"
+msgstr "Termina forzatamente"
+
+#, c-format
+msgid "Force Kill %s Processes"
+msgstr "Forza chiusura di %s processi"
+
+msgid "Force Kill…"
+msgstr "Forza chiusura…"
+
+msgid "GPU"
+msgstr "GPU"
+
+#, c-format
+msgid "GPU memory %s"
+msgstr "Memoria GPU %s"
+
+msgid "Loading…"
+msgstr "Caricamento…"
+
+msgid "Memory"
+msgstr "Memoria"
+
+msgid "Memory Maps"
+msgstr "Mappe di memoria"
+
+#, c-format
+msgid "Memory Maps - %s"
+msgstr "Mappe di memoria - %s"
+
+msgid "Memory Maps…"
+msgstr "Mappe di memoria…"
+
+msgid "Memory Tiering"
+msgstr "Livelli di memoria"
+
+msgid "Name / Path"
+msgstr "Nome / Percorso"
+
+msgid "Network"
+msgstr "Rete"
+
+msgid "Open Files"
+msgstr "File aperti"
+
+#, c-format
+msgid "Open Files - %s"
+msgstr "File aperti - %s"
+
+msgid "Open Files…"
+msgstr "File aperti…"
+
+msgid "PID"
+msgstr "PID"
+
+#, c-format
+msgid "PID %d, CPU %.1f%%, Memory %s"
+msgstr "PID %d, CPU %.1f%%, memoria %s"
+
+msgid "PID:"
+msgstr "PID:"
+
+msgid "Path"
+msgstr "Percorso"
+
+msgid "Pause App"
+msgstr "Metti in pausa l'app"
+
+msgid "Permissions"
+msgstr "Autorizzazioni"
+
+msgid "Process"
+msgstr "Processo"
+
+msgid "Properties"
+msgstr "Proprietà"
+
+msgid "Properties…"
+msgstr "Proprietà…"
+
+msgid "Quit"
+msgstr "Esci"
+
+#, c-format
+msgid "Received %s, sent %s"
+msgstr "Ricevuti %s, inviati %s"
+
+msgid "Resume"
+msgstr "Riprendi"
+
+msgid "Resume All"
+msgstr "Riprendi tutti"
+
+msgid "Resume App"
+msgstr "Riprendi app"
+
+msgid "Sends SIGKILL - the process is immediately terminated."
+msgstr "Invia SIGKILL: il processo viene terminato subito."
+
+#, c-format
+msgid "Sends SIGKILL to %s processes in group \"%s\"."
+msgstr "Invia SIGKILL a %s processi del gruppo \"%s\"."
+
+#, c-format
+msgid "Sends SIGKILL to %s processes."
+msgstr "Invia SIGKILL a %s processi."
+
+msgid "Sends SIGTERM - the process can clean up before exiting."
+msgstr "Invia SIGTERM: il processo può fare pulizia prima di uscire."
+
+#, c-format
+msgid "Sends SIGTERM to %s processes in group \"%s\"."
+msgstr "Invia SIGTERM a %s processi del gruppo \"%s\"."
+
+#, c-format
+msgid "Sends SIGTERM to %s processes."
+msgstr "Invia SIGTERM a %s processi."
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Show Sidebar"
+msgstr "Mostra barra laterale"
+
+msgid "Sinty Compute"
+msgstr "Sinty Compute"
+
+msgid "Size"
+msgstr "Dimensione"
+
+msgid "Suspend"
+msgstr "Sospendi"
+
+msgid "Suspend All"
+msgstr "Sospendi tutti"
+
+msgid "System Monitor"
+msgstr "Monitor di sistema"
+
+msgid "System Stats"
+msgstr "Statistiche di sistema"
+
+msgid "Type"
+msgstr "Tipo"
+
+msgid "User"
+msgstr "Utente"
+
+msgid "User:"
+msgstr "Utente:"
+
+msgid "View"
+msgstr "Visualizza"
+
+#, c-format
+msgid "\n\nPID: %d"
+msgstr "\n\nPID: %d"
+
+msgid "off"
+msgstr "disattivato"
+
+msgid "process"
+msgstr "processo"
+
+#, c-format
+msgid "reads %.1f ms   background limit %s   misses %s   background %s"
+msgstr "letture %.1f ms   limite in background %s   mancati %s   background %s"

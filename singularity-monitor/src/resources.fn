@@ -184,7 +184,7 @@ fn buildResources() sit.WidgetRef {
     column.SetMarginBottom(16)
     column.SetMarginStart(14)
     column.SetMarginEnd(14)
-    const cpu = newStatCard("CPU", "computer-symbolic", "#3584e4", "0%", tr("Loading…"))
+    const cpu = newStatCard(tr("CPU"), "computer-symbolic", "#3584e4", "0%", tr("Loading…"))
     const row = sit.NewBox(.Horizontal, 3)
     row.SetMarginStart(14)
     row.SetMarginEnd(14)
@@ -202,20 +202,20 @@ fn buildResources() sit.WidgetRef {
         index += 1
     }
     cpu.root.Append(row)
-    const gpu = newStatCard("GPU", "video-display-symbolic", "#f39c12", "0%", system.Graphics())
+    const gpu = newStatCard(tr("GPU"), "video-display-symbolic", "#f39c12", "0%", system.Graphics())
     gpu.root.SetVisible(false)
-    const memory = newStatCard("Memory", "drive-multidisk-symbolic", "#9b59b6", "0%", "")
-    const disk = newDualCard("Disk I/O", "drive-harddisk-symbolic", "#2ecc71", "#e74c3c", tr("0 KB/s"))
-    const network = newDualCard("Network", "network-wired-symbolic", "#f39c12", "#1abc9c", tr(inward() + " 0 KB/s"))
+    const memory = newStatCard(tr("Memory"), "drive-multidisk-symbolic", "#9b59b6", "0%", "")
+    const disk = newDualCard(tr("Disk I/O"), "drive-harddisk-symbolic", "#2ecc71", "#e74c3c", tr("0 KB/s"))
+    const network = newDualCard(tr("Network"), "network-wired-symbolic", "#f39c12", "#1abc9c", inward() + " " + i18n.Fill1(tr("%s/s"), formatKb(0)))
     column.Append(cpu.root)
     column.Append(gpu.root)
     column.Append(memory.root)
     column.Append(disk.root)
     column.Append(network.root)
-    const schedule = newStatCard("Disk Priority", "drive-harddisk-symbolic", "#2980b9", "", "")
+    const schedule = newStatCard(tr("Disk Priority"), "drive-harddisk-symbolic", "#2980b9", "", "")
     schedule.root.SetVisible(false)
     column.Append(schedule.root)
-    const tiering = newStatCard("Memory Tiering", "drive-multidisk-symbolic", "#16a085", "0%", "")
+    const tiering = newStatCard(tr("Memory Tiering"), "drive-multidisk-symbolic", "#16a085", "0%", "")
     if tiered { column.Append(tiering.root) }
     const reuse = newStatCard(tr("Sinty Compute"), "media-playlist-repeat-symbolic", "#8e44ad", "0%", "")
     if compute { column.Append(reuse.root) }
@@ -428,7 +428,7 @@ fn updateDisk(card statCard) void {
     })
     const most = 512000.0
     card.pushBoth(realOf(readNow) / most, realOf(writtenNow) / most)
-    card.show(i18n.Fill1(tr(outward() + " %s/s"), formatKb(writtenNow)), i18n.Fill1(tr(inward() + " %s/s read"), formatKb(readNow)))
+    card.show(outward() + " " + i18n.Fill1(tr("%s/s"), formatKb(writtenNow)), inward() + " " + i18n.Fill1(tr("%s/s read"), formatKb(readNow)))
 }
 
 fn updateNetwork(card statCard) void {
@@ -456,7 +456,7 @@ fn updateNetwork(card statCard) void {
     })
     const most = 102400.0
     card.pushBoth(realOf(receivedNow) / most, realOf(sentNow) / most)
-    card.show(i18n.Fill1(tr(inward() + " %s/s"), formatKb(receivedNow)), i18n.Fill1(tr(outward() + " %s/s sent"), formatKb(sentNow)))
+    card.show(inward() + " " + i18n.Fill1(tr("%s/s"), formatKb(receivedNow)), outward() + " " + i18n.Fill1(tr("%s/s sent"), formatKb(sentNow)))
 }
 
 /// Returns the bytes swapped to the cold tier, or a negative number when it is not a swap area.
@@ -684,7 +684,7 @@ fn pushDockWidgets() void {
     })
     var list = sinty.NewVariantBuilder("a(sa{sv})")
     list.Add(dockCircle("cpu", cpu, "CPU", "#3584e4"))
-    list.Add(dockCircle("mem", memory, "Memory", "#33d17a"))
+    list.Add(dockCircle("mem", memory, tr("Memory"), "#33d17a"))
     if gpu >= 0.0 { list.Add(dockCircle("gpu", gpu, "GPU", "#f39c12")) }
     bus.Call("dev.sinty.Dock", "/dev/sinty/Dock", "dev.sinty.Dock", "SetSuffix",
         sinty.VariantTuple2(sinty.VariantText(monitorId()), sinty.VariantBoxed(list.End())), 5000,

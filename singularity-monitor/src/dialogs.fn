@@ -112,8 +112,8 @@ fn showProperties(info processInfo) void {
     grid.SetRowSpacing(10)
     grid.SetHalign(.Fill)
     grid.SetHexpand(true)
-    propertyRow(grid, 0, "PID:", small(info.pid))
-    propertyRow(grid, 1, "User:", info.user)
+    propertyRow(grid, 0, tr("PID:"), small(info.pid))
+    propertyRow(grid, 1, tr("User:"), info.user)
     var row = 2
     const wanted = texts.Split("State PPid Threads VmRSS VmSize VmPeak", 32)
     const status = lines(sinty.ReadTextFile(procPath(info.pid, "status")))
@@ -128,7 +128,7 @@ fn showProperties(info processInfo) void {
         row += 1
     }
     const command = commandLine(info.pid)
-    if command != "" { propertyRow(grid, row, "Command:", command) }
+    if command != "" { propertyRow(grid, row, tr("Command:"), command) }
     box.Append(grid)
     box.Append(closeButton(dialog))
     dialog.Content.Append(box)
@@ -246,10 +246,10 @@ fn showMemoryMaps(info processInfo) void {
         }
     }
     showTable(dialog, store, [
-        wordColumn("Address", 130, false, 0),
-        wordColumn("Size", 80, false, 1),
-        wordColumn("Permissions", 90, false, 2),
-        wordColumn("Name / Path", 200, true, 3)
+        wordColumn(tr("Address"), 130, false, 0),
+        wordColumn(tr("Size"), 80, false, 1),
+        wordColumn(tr("Permissions"), 90, false, 2),
+        wordColumn(tr("Name / Path"), 200, true, 3)
     ])
 }
 
@@ -285,8 +285,8 @@ fn showOpenFiles(info processInfo) void {
         store.Append(.Text(entry.fd + "\t" + entry.kind + "\t" + oneLine(entry.path)))
     })
     showTable(dialog, store, [
-        wordColumn("FD", 48, false, 0),
-        wordColumn("Type", 72, false, 1),
-        wordColumn("Path", 200, true, 2)
+        wordColumn(tr("FD"), 48, false, 0),
+        wordColumn(tr("Type"), 72, false, 1),
+        wordColumn(tr("Path"), 200, true, 2)
     ])
 }

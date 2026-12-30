@@ -1,11 +1,17 @@
 [Desktop Entry]
 Name=System Monitor
+Name[es]=Monitor del sistema
+Name[it]=Monitor di sistema
 Comment=Monitor CPU, memory, disk and network activity
+Comment[es]=Vigila la CPU, la memoria, los discos y la red
+Comment[it]=Controlla CPU, memoria, dischi e rete
 Exec=singularity-monitor
 Icon=dev.sinty.monitor
 Type=Application
 Categories=System;Monitor;
 X-Sinty-FormFactors=desktop;tablet;phone
 Keywords=process;task;cpu;memory;kill;
+Keywords[es]=proceso;tarea;cpu;memoria;finalizar;
+Keywords[it]=processo;attività;cpu;memoria;termina;
 StartupNotify=true
 StartupWMClass=dev.sinty.monitor

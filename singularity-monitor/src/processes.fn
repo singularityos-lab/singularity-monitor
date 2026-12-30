@@ -219,16 +219,16 @@ fn buildProcesses() sit.WidgetRef {
     table.SetSelectionModel(model)
     const columns = table.Columns()
     columns.AddCssClass("monitor-proc-view")
-    const name = sit.NewColumnViewColumn(.Some("Process"), .Some(nameFactory().AsListItemFactory()))
+    const name = sit.NewColumnViewColumn(.Some(tr("Process")), .Some(nameFactory().AsListItemFactory()))
     name.SetExpand(true)
     columns.AppendColumn(name)
-    columns.AppendColumn(valueColumn("PID", 62, .End, ["monospace", "dim-label"], fn(label sit.Label, row rowSubject) void {
+    columns.AppendColumn(valueColumn(tr("PID"), 62, .End, ["monospace", "dim-label"], fn(label sit.Label, row rowSubject) void {
         label.SetLabel(match row {
             Process(info): small(info.pid)
             _: "-"
         })
     }))
-    columns.AppendColumn(valueColumn("CPU %", 66, .End, [], fn(label sit.Label, row rowSubject) void {
+    columns.AppendColumn(valueColumn(tr("CPU %"), 66, .End, [], fn(label sit.Label, row rowSubject) void {
         const share = match row {
             Group(group): group.cpu
             Process(info): info.cpu
@@ -237,7 +237,7 @@ fn buildProcesses() sit.WidgetRef {
         label.SetLabel(i18n.FormatFixed(share, 1) + "%")
         markLoad(label, share)
     }))
-    columns.AppendColumn(valueColumn("Memory", 84, .End, [], fn(label sit.Label, row rowSubject) void {
+    columns.AppendColumn(valueColumn(tr("Memory"), 84, .End, [], fn(label sit.Label, row rowSubject) void {
         label.SetLabel(formatKb(match row {
             Group(group): group.memory
             Process(info): info.memory
@@ -246,7 +246,7 @@ fn buildProcesses() sit.WidgetRef {
     }))
     columns.AppendColumn(valueColumn(tr("GPU"), 62, .End, [], fn(label sit.Label, row rowSubject) void { graphicsCell(label, row) }))
     columns.AppendColumn(valueColumn(tr("Network"), 86, .End, [], fn(label sit.Label, row rowSubject) void { networkCell(label, row) }))
-    columns.AppendColumn(valueColumn("User", 80, .Start, ["dim-label"], fn(label sit.Label, row rowSubject) void {
+    columns.AppendColumn(valueColumn(tr("User"), 80, .Start, ["dim-label"], fn(label sit.Label, row rowSubject) void {
         label.SetLabel(match row {
             Process(info): text.Copy(info.user)
             _: ""
@@ -456,27 +456,27 @@ fn copyToClipboard(value String) void {
     shown.window.Window.GetClipboard().SetText(value)
 }
 
-fn endDetail() String { "Sends SIGTERM - the process can clean up before exiting." }
+fn endDetail() String { tr("Sends SIGTERM - the process can clean up before exiting.") }
 
-fn killDetail() String { "Sends SIGKILL - the process is immediately terminated." }
+fn killDetail() String { tr("Sends SIGKILL - the process is immediately terminated.") }
 
 fn showProcessMenu(row sit.Box, info processInfo, x f64, y f64) void {
     const menu = openMenu(row, x, y)
     const ending = info.Clone()
-    menu.AddItem("End Process", "process-stop-symbolic", fn() void capture($ending) {
-        confirmSignal(ending, signalTerminate(), "End", endDetail())
+    menu.AddItem(tr("End Process"), "process-stop-symbolic", fn() void capture($ending) {
+        confirmSignal(ending, signalTerminate(), tr("End"), endDetail())
     })
     const killed = info.Clone()
-    menu.AddItem("Force Kill", "edit-delete-symbolic", fn() void capture($killed) {
-        confirmSignal(killed, signalKill(), "Force Kill", killDetail())
+    menu.AddItem(tr("Force Kill"), "edit-delete-symbolic", fn() void capture($killed) {
+        confirmSignal(killed, signalKill(), tr("Force Kill"), killDetail())
     })
     menu.AddSeparator()
     const pid = info.pid
-    menu.AddItem("Suspend", "media-playback-pause-symbolic", fn() void capture(pid) {
+    menu.AddItem(tr("Suspend"), "media-playback-pause-symbolic", fn() void capture(pid) {
         discard sendSignal(pid, signalStop())
         askRefresh()
     })
-    menu.AddItem("Resume", "media-playback-start-symbolic", fn() void capture(pid) {
+    menu.AddItem(tr("Resume"), "media-playback-start-symbolic", fn() void capture(pid) {
         discard sendSignal(pid, signalContinue())
         askRefresh()
     })
@@ -493,15 +493,15 @@ fn showProcessMenu(row sit.Box, info processInfo, x f64, y f64) void {
     }
     menu.AddSeparator()
     const described = info.Clone()
-    menu.AddItem("Properties", "document-properties-symbolic", fn() void capture($described) { showProperties(described) })
+    menu.AddItem(tr("Properties"), "document-properties-symbolic", fn() void capture($described) { showProperties(described) })
     const mapped = info.Clone()
-    menu.AddItem("Memory Maps", "emblem-system-symbolic", fn() void capture($mapped) { showMemoryMaps(mapped) })
+    menu.AddItem(tr("Memory Maps"), "emblem-system-symbolic", fn() void capture($mapped) { showMemoryMaps(mapped) })
     const opened = info.Clone()
-    menu.AddItem("Open Files", "folder-open-symbolic", fn() void capture($opened) { showOpenFiles(opened) })
+    menu.AddItem(tr("Open Files"), "folder-open-symbolic", fn() void capture($opened) { showOpenFiles(opened) })
     menu.AddSeparator()
     const name = text.Copy(info.name)
-    menu.AddItem("Copy Name", "edit-copy-symbolic", fn() void capture($name) { copyToClipboard(name) })
-    menu.AddItem("Copy PID", "edit-copy-symbolic", fn() void capture(pid) { copyToClipboard(small(pid)) })
+    menu.AddItem(tr("Copy Name"), "edit-copy-symbolic", fn() void capture($name) { copyToClipboard(name) })
+    menu.AddItem(tr("Copy PID"), "edit-copy-symbolic", fn() void capture(pid) { copyToClipboard(small(pid)) })
     menu.Popup()
 }
 
@@ -510,29 +510,29 @@ fn showGroupMenu(row sit.Box, group processGroup, x f64, y f64) void {
     if group.count() == 0 return
     const menu = openMenu(row, x, y)
     const ending = col.CloneVec(group.processes)
-    const endText = "Sends SIGTERM to " + count + " processes in group \"" + group.name + "\"."
-    menu.AddItem("End " + count + " Processes", "process-stop-symbolic", fn() void capture($ending, $endText) {
-        confirmSignals(ending, signalTerminate(), "End", endText)
+    const endText = i18n.Fill2(tr("Sends SIGTERM to %s processes in group \"%s\"."), count, group.name)
+    menu.AddItem(i18n.Fill1(tr("End %s Processes"), count), "process-stop-symbolic", fn() void capture($ending, $endText) {
+        confirmSignals(ending, signalTerminate(), tr("End"), endText)
     })
     const killed = col.CloneVec(group.processes)
-    const killText = "Sends SIGKILL to " + count + " processes in group \"" + group.name + "\"."
-    menu.AddItem("Force Kill " + count + " Processes", "edit-delete-symbolic", fn() void capture($killed, $killText) {
-        confirmSignals(killed, signalKill(), "Force Kill", killText)
+    const killText = i18n.Fill2(tr("Sends SIGKILL to %s processes in group \"%s\"."), count, group.name)
+    menu.AddItem(i18n.Fill1(tr("Force Kill %s Processes"), count), "edit-delete-symbolic", fn() void capture($killed, $killText) {
+        confirmSignals(killed, signalKill(), tr("Force Kill"), killText)
     })
     menu.AddSeparator()
     const stopped = col.CloneVec(group.processes)
-    menu.AddItem("Suspend All", "media-playback-pause-symbolic", fn() void capture($stopped) {
+    menu.AddItem(tr("Suspend All"), "media-playback-pause-symbolic", fn() void capture($stopped) {
         signalAll(stopped, signalStop())
         askRefresh()
     })
     const resumed = col.CloneVec(group.processes)
-    menu.AddItem("Resume All", "media-playback-start-symbolic", fn() void capture($resumed) {
+    menu.AddItem(tr("Resume All"), "media-playback-start-symbolic", fn() void capture($resumed) {
         signalAll(resumed, signalContinue())
         askRefresh()
     })
     menu.AddSeparator()
     const name = text.Copy(group.name)
-    menu.AddItem("Copy Group Name", "edit-copy-symbolic", fn() void capture($name) { copyToClipboard(name) })
+    menu.AddItem(tr("Copy Group Name"), "edit-copy-symbolic", fn() void capture($name) { copyToClipboard(name) })
     menu.Popup()
 }
 
